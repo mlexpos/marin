@@ -115,11 +115,13 @@ def test_hand_ratio_preserves_norms_and_changes_step(config_cls):
     assert int(st.count) == 4
 
 
-def test_hyperball_long_term_formula():
-    """One hb_adam leaf, step 1, hand ratio r = 1: dW = lr ||W|| (u + A m')/||u||, projected."""
+@pytest.mark.parametrize("normalizer", ["plain", "whole"])
+def test_hyperball_long_term_formula(normalizer):
+    """One hb_adam leaf, step 1, hand ratio r = 1: dW = lr ||W|| (u + A m')/||u|| (P) or /||u + A m'|| (W), projected."""
     model = _tiny_model()
     cfg = AdamHDanaConfig(ratio_mode="hand", tstar=100.0, beta2=0.98, max_grad_norm=None, learning_rate=0.01,
-                          adam_lr=1e-3, warmup=0.0, decay=0.0, lr_schedule="constant", min_lr_ratio=1.0)
+                          adam_lr=1e-3, warmup=0.0, decay=0.0, lr_schedule="constant", min_lr_ratio=1.0,
+                          normalizer=normalizer)
     opt = cfg.build(num_train_steps=10)
     state = opt.init(model)
     g = _grads(model, jax.random.PRNGKey(7))
@@ -134,9 +136,27 @@ def test_hyperball_long_term_formula():
     v = D * G * G
     mp = m / (np.sqrt(v) + 1e-8)
     d = u + (1.0 / D) * mp
-    Wn = W - 0.01 * d * np.linalg.norm(W) / np.linalg.norm(u)
+    Wn = W - 0.01 * d * np.linalg.norm(W) / np.linalg.norm(d if normalizer == "whole" else u)
     expect = Wn / np.linalg.norm(Wn) * np.linalg.norm(W) - W
     np.testing.assert_allclose(np.asarray(jax.tree.leaves(upd)[k]), expect, rtol=2e-4, atol=1e-7)
+
+
+@pytest.mark.parametrize("config_cls", [AdamHDanaConfig, MuonHDanaConfig])
+def test_whole_normalizer(config_cls):
+    """W variant: r = 0 is the same as P (AdamH / MuonH); with r > 0 norms are kept and the step differs from P."""
+    model = _tiny_model()
+    zp, _, _ = _run(config_cls(ratio_mode="zero", **COMMON), model)
+    zw, _, _ = _run(config_cls(ratio_mode="zero", normalizer="whole", **COMMON), model)
+    _assert_trees_close(zp, zw)  # equal to float32 rounding (||u + 0 m'|| and ||u|| go through different XLA programs)
+    hp, _, _ = _run(config_cls(ratio_mode="hand", tstar=3.0, kappa=0.75, **COMMON), model)
+    hw, _, _ = _run(config_cls(ratio_mode="hand", tstar=3.0, kappa=0.75, normalizer="whole", **COMMON), model)
+    info = label_params(model, "adamh" if config_cls is AdamHDanaConfig else "muonh")
+    for i, p0, pp, pw in zip(info_leaves(info), jax.tree.leaves(model), jax.tree.leaves(hp), jax.tree.leaves(hw)):
+        if i.role.startswith("hb_") and i.long:
+            axes = tuple(range(1, p0.ndim)) if p0.ndim > 2 else None
+            np.testing.assert_allclose(np.asarray(jnp.sqrt(jnp.sum(pw**2, axis=axes))),
+                                       np.asarray(jnp.sqrt(jnp.sum(p0**2, axis=axes))), rtol=1e-5)
+            assert float(jnp.max(jnp.abs(pw - pp))) > 1e-6
 
 
 def test_measured_ratio_reads_quadrature():

@@ -77,6 +77,7 @@ def build_optimizer(args, base):
         kappa=args.kappa,
         delta_const=0.01 if args.arm in ("fda", "fd") else 0.0,
         m_max=args.slq_m,
+        normalizer={"P": "plain", "W": "whole"}[args.hb_norm],
     )
     if muon:
         return MuonHDanaConfig(**common, **knobs)
@@ -181,6 +182,8 @@ def main():
     p.add_argument("--lr", type=float, default=None, help="peak rate (default: Delphi's AdamH rate; MuonH 0.0025 sqrt(B/8))")
     p.add_argument("--adam-lr", type=float, default=None)
     p.add_argument("--s", type=float, default=0.125, help="measured arms: budget fraction s")
+    p.add_argument("--hb-norm", default="P", choices=("P", "W"),
+                   help="long-momentum arms on the hyperball: P divides the step by ||u|| (default), W by the whole step")
     p.add_argument("--tstar", type=float, default=1.0, help="hand arms: t* in steps")
     p.add_argument("--kappa", type=float, default=0.75)
     p.add_argument("--slq-batch", type=int, default=32, help="SLQ sequences, total over all devices")

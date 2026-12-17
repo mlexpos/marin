@@ -21,7 +21,13 @@ The long term is A_t m' with m' = m/(sqrt v + eps), (m, v) ADana's moments avera
 
     W <- W - eta_t ||W|| (u + A_t m') / ||u||,   then rescaled back to ||W||,
 
-so with r = 0 a hyperball role is exactly AdamH / MuonH (bit for bit: the same operations). For hb_muon the Moonlight scale
+so with r = 0 a hyperball role is exactly AdamH / MuonH (bit for bit: the same operations). That is variant P
+(``normalizer="plain"``, the default). Variant W (``normalizer="whole"``) divides by the whole step instead,
+
+    W <- W - eta_t ||W|| (u + A_t m') / ||u + A_t m'||,   then rescaled back to ||W||,
+
+so every step has length exactly eta_t ||W|| and the long momentum only turns its direction (also exactly AdamH / MuonH at
+r = 0). The SLQ rate gamma_T is the same in both variants (eta_peak ||W||/||u||). For hb_muon the Moonlight scale
 c = 0.2 sqrt(max dim) is folded in as (u + (A/c) m')/||u||, which equals (c u + A m')/||c u||.
 
 The SLQ operator is R GN R with R = sqrt(gamma_T) (sqrt(v) + eps)^(-1/2) on the measured tensors, where gamma_T is the tensor's
@@ -258,6 +264,7 @@ class LongMomentumSpec:
     delta: float = 8.0  # Delta_t = delta / (delta + t)
     delta_const: float = 0.0  # > 0: constant Delta
     adana_eps: float = 1e-8
+    normalizer: str = "plain"  # hyperball roles: plain (P, divide by ||u||) | whole (W, divide by ||u + A m'||)
     # short-memory optimizer
     beta1: float = 0.9
     beta2: float = 0.95
@@ -438,7 +445,8 @@ def long_momentum(spec: LongMomentumSpec, learning_rate, adam_lr) -> optax.Gradi
                 nh = otu.tree_bias_correction(nua, spec.beta2, count_inc)
                 u = mh / (jnp.sqrt(nh) + spec.epsilon)
                 if i.long:
-                    upd = hyperball_update(pa, u, u + Al * mprime.astype(u.dtype), lr)
+                    d = u + Al * mprime.astype(u.dtype)
+                    upd = hyperball_update(pa, d if spec.normalizer == "whole" else u, d, lr)
                 else:
                     upd = norm_preserving_update(pa, u, lr)
                 if i.measure:
@@ -448,7 +456,8 @@ def long_momentum(spec: LongMomentumSpec, learning_rate, adam_lr) -> optax.Gradi
             if i.role == "hb_muon":
                 u = _raw(o)
                 if i.long:
-                    upd = hyperball_update(pa, u, u + (Al / i.scale) * mprime.astype(u.dtype), lr)
+                    d = u + (Al / i.scale) * mprime.astype(u.dtype)
+                    upd = hyperball_update(pa, d if spec.normalizer == "whole" else u, d, lr)
                 else:
                     upd = norm_preserving_update(pa, u, lr)
                 if i.measure:
@@ -527,6 +536,7 @@ class _LongMomentumConfigBase(OptimizerConfig):
     delta: float = 8.0
     delta_const: float = 0.0
     adana_eps: float = 1e-8
+    normalizer: str = "plain"  # plain (P) | whole (W): see the module docstring
     m_max: int = 128
     first_refresh: int = 4
 
@@ -534,7 +544,7 @@ class _LongMomentumConfigBase(OptimizerConfig):
         return dict(
             peak_lr=self.learning_rate, ratio_mode=self.ratio_mode, s=self.s, tokens_per_step=self.tokens_per_step,
             tstar=self.tstar, kappa=self.kappa, cap=self.cap, delta=self.delta, delta_const=self.delta_const,
-            adana_eps=self.adana_eps, m_max=self.m_max, first_refresh=self.first_refresh,
+            adana_eps=self.adana_eps, normalizer=self.normalizer, m_max=self.m_max, first_refresh=self.first_refresh,
         )
 
 
