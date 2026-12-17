@@ -27,6 +27,7 @@ import math
 import os
 import random
 import sys
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -145,7 +146,10 @@ def plan(args):
         local = []
         for url, size, _ in c["files"]:
             rel = url.split("/resolve/", 1)[1].split("/", 1)[1] if "huggingface.co" in url else url[len(CC):]
-            local.append((url, size, os.path.join(raw, name, rel)))
+            if "huggingface.co" in url:  # e.g. Paloma's val_09_c#.jsonl.gz: encode for HTTP, no '#' on disk
+                base, path = url.split("/resolve/", 1)
+                url = base + "/resolve/" + urllib.parse.quote(path, safe="/")
+            local.append((url, size, os.path.join(raw, name, rel.replace("#", "_sharp"))))
         planned[name] = dict(weight=c["weight"], files=local)
         manifest[name] = {c["split"]: [p for _, _, p in local], "weight": c["weight"], "text_key": c["text_key"]}
     json.dump(dict(args=vars(args), components=planned), open(os.path.join(args.root, "plan.json"), "w"), indent=1)
