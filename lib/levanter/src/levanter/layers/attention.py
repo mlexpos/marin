@@ -56,6 +56,7 @@ logger = logging.getLogger(__name__)
 
 class AttentionBackend(StrEnum):
     DEFAULT = "default"  # use the default attention type for the accelerator
+    NVTE_PACKED = "nvte_packed"
     NVTE = "nvte"  # with Transformer Engine on NVIDIA GPUs
     SPLASH = "splash"  # on TPU.
     JAX_FLASH = "jax_flash"  # Use the JAX reference implementation
@@ -172,7 +173,7 @@ def dot_product_attention(
     attention_out = None
 
     match attn_backend:
-        case AttentionBackend.NVTE:
+        case AttentionBackend.NVTE | AttentionBackend.NVTE_PACKED:
             attention_out = _try_te_attention(
                 QPos,
                 KPos,
@@ -189,6 +190,7 @@ def dot_product_attention(
                 precision=precision,
                 flash_block_size=flash_block_size,
                 force_te=not was_default,
+                packed=attn_backend == AttentionBackend.NVTE_PACKED,
                 scaling_factor=scaling_factor,
                 logits_soft_cap=logits_soft_cap,
                 attn_sink=attn_sink,
@@ -422,6 +424,7 @@ def _try_te_attention(
     precision: PrecisionLike = None,
     flash_block_size: Optional[int] = None,
     force_te: bool,
+    packed: bool = False,
     scaling_factor: float,
     logits_soft_cap: Optional[float] = None,
     attn_sink: Optional[NamedArray] = None,  # NEW
@@ -454,6 +457,7 @@ def _try_te_attention(
             attention_dtype=attention_dtype,
             precision=precision,
             block_size=flash_block_size,
+            packed=packed,
             scaling_factor=scaling_factor,
             logits_soft_cap=logits_soft_cap,
         )
@@ -499,6 +503,50 @@ def _try_te_attention(
         return None
 
 
+def _packed_nvte(q, k, v, q_ids, kv_ids, scale: float, training: bool):
+    """Causal self-attention over contiguous documents in unpadded rows (TE 2.21)."""
+    from transformer_engine.jax.attention import (  # type: ignore[import]  # noqa: PLC0415
+        AttnBiasType,
+        AttnMaskType,
+        AttnSoftmaxType,
+        QKVLayout,
+        SequenceDescriptor,
+        fused_attn,
+    )
+
+    capacity = 128
+    changes = jnp.diff(q_ids, axis=1)
+    invalid = jnp.any(q_ids != kv_ids) | jnp.any(changes < 0) | jnp.any(jnp.sum(changes != 0, axis=1) >= capacity)
+    changes = eqx.error_if(
+        changes, invalid, "Expected matching increasing document IDs and at most 128 segments per row"
+    )
+
+    def lengths_and_offsets(row):
+        size = row.size + 1
+        cuts = jnp.flatnonzero(row, size=capacity - 1, fill_value=size - 1) + 1
+        edges = jnp.concatenate((jnp.array([0]), cuts, jnp.array([size]))).astype(jnp.int32)
+        lengths = jnp.diff(edges)
+        # TE flattens valid starts across rows. A terminal offset duplicates the next row's start.
+        starts = jnp.where(lengths > 0, edges[:-1], -1)
+        return jnp.where(lengths > 0, lengths, -1), jnp.pad(starts, (0, 1), constant_values=-1)
+
+    lengths, offsets = jax.vmap(lengths_and_offsets)(changes)
+    return fused_attn(
+        (q, k, v),
+        None,
+        SequenceDescriptor.from_seqlens_and_offsets(lengths, offsets),
+        None,
+        attn_bias_type=AttnBiasType.NO_BIAS,
+        attn_mask_type=AttnMaskType.PADDING_CAUSAL_MASK,
+        qkv_layout=QKVLayout.THD_THD_THD,
+        softmax_type=AttnSoftmaxType.VANILLA_SOFTMAX,
+        scaling_factor=scale,
+        dropout_probability=0.0,
+        is_training=training,
+        max_segments_per_seq=capacity,
+    )
+
+
 def _te_flash_attention(
     QPos: AxisSelector,
     KPos: AxisSelection,
@@ -516,6 +564,7 @@ def _te_flash_attention(
     precision: PrecisionLike = None,
     block_size: Optional[int] = None,
     scaling_factor: float,
+    packed: bool = False,
     logits_soft_cap: Optional[float] = None,
 ):
     from transformer_engine.jax.attention import (  # type: ignore[import]  # noqa: PLC0415  # optional dep: transformer_engine
@@ -597,20 +646,33 @@ def _te_flash_attention(
         kv_seg_reshaped = kv_seg_reshaped.rearrange(("B", KPos)).array
         segment_ids_for_te = (q_seg_reshaped, kv_seg_reshaped)
 
-    sequence_descriptor = SequenceDescriptor.from_seqlens((q_seqlens, kv_seqlens), segment_ids=segment_ids_for_te)
+    if packed:
+        if (
+            not isinstance(mask, AttentionMask)
+            or segment_ids_for_te is None
+            or mask.explicit_mask is not None
+            or mask.sliding_window is not None
+            or mask.bidirectional_window is not None
+            or Sq != Sk
+            or dropout
+        ):
+            raise ValueError("Packed NVTE requires causal self-attention with document IDs and no dropout")
+        attn_output = _packed_nvte(q_, k_, v_, *segment_ids_for_te, scaling_factor, is_training)
+    else:
+        sequence_descriptor = SequenceDescriptor.from_seqlens((q_seqlens, kv_seqlens), segment_ids=segment_ids_for_te)
 
-    attn_output = fused_attn(
-        (q_, k_, v_),
-        fused_attn_bias,
-        sequence_descriptor,
-        prng,
-        attn_bias_type=attn_bias_type,
-        attn_mask_type=attn_mask_type,
-        qkv_layout=QKVLayout.BSHD_BSHD_BSHD,
-        scaling_factor=scaling_factor,
-        dropout_probability=dropout,
-        is_training=is_training,
-    )
+        attn_output = fused_attn(
+            (q_, k_, v_),
+            fused_attn_bias,
+            sequence_descriptor,
+            prng,
+            attn_bias_type=attn_bias_type,
+            attn_mask_type=attn_mask_type,
+            qkv_layout=QKVLayout.BSHD_BSHD_BSHD,
+            scaling_factor=scaling_factor,
+            dropout_probability=dropout,
+            is_training=is_training,
+        )
 
     # per the NVTE code, the output is BSHD. we can reshape it to match our axes
     # we have to ungroup the axes, then reshape them to match our expected output

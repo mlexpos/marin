@@ -1,3 +1,6 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Run a Delphi (Marin AdamH scaling suite) config on GPU with plain Levanter.
 
 The model, optimizer, schedule, data-loader and trainer settings are copied verbatim from
@@ -23,6 +26,7 @@ from levanter.callbacks.watch import WatchConfig
 from levanter.checkpoint import CheckpointerConfig
 from levanter.data.text.datasets import DatasetComponent, LmDataConfig, UrlDatasetSourceConfig
 from levanter.data.text.formats import TextLmDatasetFormat
+from levanter.layers.attention import AttentionBackend
 from levanter.layers.rotary import Llama3RotaryEmbeddingsConfig
 from levanter.main import train_lm
 from levanter.main.train_lm import TrainLmConfig
@@ -55,15 +59,33 @@ class ModelSpec:
 
 # Copied from train_delphi_seeds.MODELS (TPU fields dropped).
 MODELS = {
-    "3e18": ModelSpec(1024, 11, 8, 4096, 8, 37335, 0.00275999052746201, 0.00033154735825338737, 0.9999, 3.6604122149949323e-8),
-    "9e18": ModelSpec(1152, 12, 9, 4608, 16, 44317, 0.003011461785505323, 0.000304311605183897, 0.9999, 3.988017477238883e-8),
-    "2e19": ModelSpec(1408, 15, 11, 5632, 16, 55125, 0.002820610414485248, 0.0002728525996258053, 0.9999, 4.4478227499549274e-8),
-    "3e19": ModelSpec(1536, 16, 12, 6144, 32, 38014, 0.0036221806669679214, 0.0003285714083231954, 0.9999, 3.693565445007487e-8),
-    "5e19": ModelSpec(1664, 17, 13, 6656, 32, 56177, 0.0032217113312772803, 0.000270286256418283, 0.9999, 4.490054418904255e-08),
-    "9e19": ModelSpec(1792, 18, 14, 7168, 64, 40283, 0.004089070809779834, 0.0003191861039276992, 0.9999, 3.802170536455749e-8),
-    "2e20": ModelSpec(2048, 21, 16, 8192, 64, 56477, 0.003694876216643079, 0.0002695686680789442, 0.9999, 4.502006886217921e-8),
-    "3e20": ModelSpec(2304, 23, 18, 9216, 128, 35510, 0.004878221521523273, 0.00033996075743610645, 0.99980001, 3.5698237912888785e-8),
-    "6e20": ModelSpec(2432, 24, 19, 9728, 128, 57061, 0.004231208493199293, 0.0002681844758689343, 0.99980001, 4.5252432903428175e-08),
+    "3e18": ModelSpec(
+        1024, 11, 8, 4096, 8, 37335, 0.00275999052746201, 0.00033154735825338737, 0.9999, 3.6604122149949323e-8
+    ),
+    "9e18": ModelSpec(
+        1152, 12, 9, 4608, 16, 44317, 0.003011461785505323, 0.000304311605183897, 0.9999, 3.988017477238883e-8
+    ),
+    "2e19": ModelSpec(
+        1408, 15, 11, 5632, 16, 55125, 0.002820610414485248, 0.0002728525996258053, 0.9999, 4.4478227499549274e-8
+    ),
+    "3e19": ModelSpec(
+        1536, 16, 12, 6144, 32, 38014, 0.0036221806669679214, 0.0003285714083231954, 0.9999, 3.693565445007487e-8
+    ),
+    "5e19": ModelSpec(
+        1664, 17, 13, 6656, 32, 56177, 0.0032217113312772803, 0.000270286256418283, 0.9999, 4.490054418904255e-08
+    ),
+    "9e19": ModelSpec(
+        1792, 18, 14, 7168, 64, 40283, 0.004089070809779834, 0.0003191861039276992, 0.9999, 3.802170536455749e-8
+    ),
+    "2e20": ModelSpec(
+        2048, 21, 16, 8192, 64, 56477, 0.003694876216643079, 0.0002695686680789442, 0.9999, 4.502006886217921e-8
+    ),
+    "3e20": ModelSpec(
+        2304, 23, 18, 9216, 128, 35510, 0.004878221521523273, 0.00033996075743610645, 0.99980001, 3.5698237912888785e-8
+    ),
+    "6e20": ModelSpec(
+        2432, 24, 19, 9728, 128, 57061, 0.004231208493199293, 0.0002681844758689343, 0.99980001, 4.5252432903428175e-08
+    ),
 }
 
 
@@ -124,7 +146,7 @@ def build_config(args) -> TrainLmConfig:
         upcast_attn=False,
         scan_layers=True,
         gradient_checkpointing=True,
-        attn_backend=None,
+        attn_backend=AttentionBackend.NVTE_PACKED if args.attn_backend == "nvte" else AttentionBackend.JAX_FLASH,
         flash_attention_block_size=None,
         reference_checkpoint="NousResearch/Llama-2-7b-hf",
         tokenizer=None,
@@ -246,8 +268,15 @@ def main():
     p.add_argument("--wandb-entity", default="ep-rmt-ml-opt")
     p.add_argument("--wandb-project", default="delphi_dev")
     p.add_argument("--wandb-mode", default="offline")
+    p.add_argument("--attn-backend", choices=("jax_flash", "nvte"), default="jax_flash")
     args = p.parse_args()
-    train_lm.main(build_config(args))
+    if args.attn_backend == "nvte":
+        from transformer_engine.jax.sharding import MeshResource, global_shard_guard  # noqa: PLC0415
+
+        with global_shard_guard(MeshResource()):
+            train_lm.main(build_config(args))
+    else:
+        train_lm.main(build_config(args))
 
 
 if __name__ == "__main__":

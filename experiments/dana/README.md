@@ -136,3 +136,55 @@ also matches the ssh shell that runs it.
 - math-slurm (1x H100 NVL): environment, smoke runs, checkpoint/resume verified (17 Dec 2026).
 - rorqual: setup in progress; GPU driver compatibility with the CUDA 13 wheels and 4-GPU runs not
   yet verified.
+
+## Optional packed attention on one NVIDIA GPU
+
+Delphi defaults to `--attn-backend jax_flash` even when Transformer Engine is installed.
+Pass `--attn-backend nvte` to select the packed kernel explicitly. Use separate run IDs and
+keep the backend fixed within an optimizer comparison. The fused kernel changes BF16 rounding.
+
+The tested setup used Python 3.12, JAX 0.11.1, CUDA 13, cuDNN 9.20 and Transformer Engine
+2.21.0 on one H100 NVL. In a separate copy of the GPU environment, use a CUDA 13 toolkit
+with nvcc, CCCL, cuDNN and NCCL headers, plus a C++ compiler. Set CUDA_HOME to the toolkit
+and include any separate header roots in CPATH. With the environment active, build the
+JAX extension against the installed JAX and CUDA 13 core. The extension's package metadata
+may otherwise select the CUDA 12 core.
+
+```bash
+export CUDA_VERSION=13 CUDNN_FRONTEND_CUDART_LIB_NAME=libcudart.so.13
+uv pip install pybind11 setuptools wheel ninja nvidia-cudnn-frontend==1.35.1
+uv pip install --no-deps transformer-engine==2.21.0 transformer-engine-cu13==2.21.0
+uv pip install --no-deps --no-build-isolation transformer-engine-jax==2.21.0
+python experiments/dana/check_attention.py
+```
+
+The check covers causal masking, cross-document isolation in forward and backward passes,
+and selected BF16 outputs against an FP32 calculation. The kernel expects unpadded, causal
+self-attention with matching nondecreasing document IDs, at most 128 documents per row,
+and no dropout. It rejects unsupported masks. Multi-GPU runs have not been validated.
+
+From the repository root, use the staged data to measure 40 updates with the original
+38,014-step schedule. The benchmark stops before final evaluation. It prints a batch hash
+and divides tokens by summed training step times for the last 30 updates. Compare hashes
+before interpreting the timings. Use fresh IDs on each invocation.
+
+```bash
+stamp=$(date +%s)
+for backend in jax_flash nvte; do
+  python -m experiments.dana.benchmark_attention --slug 3e19 --seed 0 \
+    --manifest "$DELPHI_DATA/manifest.json" --cache-root "$DELPHI_DATA/cache" \
+    --out-root "$DELPHI/runs" --run-id "ab-$backend-$stamp" --ckpt-minutes 60 \
+    --attn-backend "$backend"
+done
+```
+
+In the initial paired experiment with the smoke manifest, 32 sequences of 4096 tokens per
+update and gradient checkpointing enabled, JAX Flash achieved 35,736 tokens/s and packed
+NVTE achieved 54,370 tokens/s (1.52×). Estimated MFU was 25.8% and 39.2% using Levanter's
+model FLOPs and 835.5 dense BF16 TFLOP/s. These are warmup measurements on one GPU.
+
+The initial experiment also compared saved states outside the timing window. Starting from
+identical weights on the same 40 batches, the relative L2 difference between cumulative
+parameter displacements was 0.787% (cosine 0.999969). The largest absolute loss difference
+was 0.000286. The benchmark above reports timing and losses only. Long-run trajectory
+equivalence remains untested.
