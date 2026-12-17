@@ -1,16 +1,138 @@
 # DANA on the Delphi recipe
 
-Work branch for running the Delphi (AdamH) scaling recipe on our own GPU clusters and adding
-long-momentum (DANA-family) scaling rules on top of it. Upstream: marin-community/marin.
+Work branch (`dana` on [mlexpos/marin](https://github.com/mlexpos/marin), a fork of
+[marin-community/marin](https://github.com/marin-community/marin)) for running Marin's
+[Delphi](https://openathena.ai/blog/delphi/) scaling recipe on our own GPU clusters, then adding
+long-momentum (DANA-family) scaling rules on top of it.
 
-- `delphi_train.py`: the Delphi training config from `experiments/references/train_delphi_seeds.py`,
-  copied verbatim, but run with plain `levanter.main.train_lm` on local data (a JSON manifest of raw
-  files; Levanter builds the caches) instead of the Marin executor, Iris and TPUs.
+Delphi is a scaling suite: Qwen3 models trained with AdamH on a Nemotron-CC mixture, from 3e18 to
+1e23 FLOPs. Marin publishes the final loss of every run (`eval/paloma/macro_loss`, Hugging Face
+dataset `marin-community/delphi-blog-data`) and public wandb runs (`marin-community/marin`). We
+adopt the recipe unchanged, so their published losses are our baseline.
 
-Setup (single GPU node):
+This directory holds:
 
-    uv sync --package marin-levanter --extra gpu
-    uv run --no-sync python experiments/dana/delphi_train.py --slug 3e18 \
-        --manifest manifest.json --cache-root CACHE --out-root RUNS
+| File | Purpose |
+|---|---|
+| `delphi_train.py` | The Delphi training config, copied verbatim from `experiments/references/train_delphi_seeds.py`, run with plain `levanter.main.train_lm` on local data. |
+| `stage_delphi_data.py` | Stages a sampled local copy of the Delphi training mixture and the Paloma validation sets, and builds the Levanter caches. |
+| `slurm/env.rorqual.sh` | Environment for rorqual (paths for code, venv, data, caches). |
+| `slurm/stage_cache.sbatch` | Builds the data caches on one CPU node. |
+| `slurm/train.sbatch` | Trains one Delphi config on 1 or 4 GPUs. |
 
-Manifest format: `{component: {"train": [urls], "val": [urls], "weight": w, "text_key": "text"}}`.
+Manifest format (written by `stage_delphi_data.py plan`):
+`{component: {"train": [paths], "val": [paths], "weight": w, "text_key": "text"}}`; components
+with weight 0 are validation-only.
+
+## What differs from Marin's own runs
+
+- **Same:** model, AdamH optimizer and its per-run hyperparameters, schedule (10% warmup, constant,
+  20% linear decay to 0), batch size, sequence length 4096, z-loss, data mixture weights, data
+  loader (Feistel shuffle, document masking), precision (fp32 params, bf16 compute).
+- **Different:**
+  - Data comes from local files listed in a manifest, not Marin's private GCS caches. For each
+    training component we take a uniform random sample of its files (seed 0) holding enough tokens
+    for a 25B-token run with a 30% margin, so the token stream is statistically, not byte-for-byte,
+    the same as theirs.
+  - The tokenizer is `marin-community/marin-tokenizer`, byte-identical to Llama-3.1's except two
+    renamed reserved special tokens (Delphi used the gated `meta-llama/Meta-Llama-3.1-8B`).
+  - The uncheatable-eval sets are not staged. They do not enter `eval/paloma/macro_loss`; only the
+    top-level `eval/macro_loss` differs.
+  - No Marin executor, Iris or TPUs: one Levanter process per GPU under Slurm (or nohup).
+- Seed reruns at the same budget differ by up to ~0.01 in loss at 3e18 (Marin's own runs: 3.5897,
+  3.5924, 3.5950, 3.5996), so a reproduction should land within about 0.01.
+
+## One-time setup per person (rorqual)
+
+All commands run on a **login node** (they need internet). Compute nodes have none.
+
+1. **Code and environment.**
+
+       curl -LsSf https://astral.sh/uv/install.sh | sh          # installs uv to ~/.local/bin
+       mkdir -p ~/scratch/delphi && cd ~/scratch/delphi
+       git clone --single-branch -b dana https://github.com/mlexpos/marin.git
+       cp marin/experiments/dana/slurm/env.rorqual.sh env.sh   # edit paths if needed
+       source env.sh
+       cd marin && uv sync --package marin-levanter --extra gpu   # several GB of wheels; a few minutes
+
+   Do not load the `cuda` or `python` modules: the JAX and PyTorch wheels bring their own CUDA 13
+   libraries, and uv brings Python 3.12.
+
+2. **Hugging Face files the runs need offline.**
+
+       $UV_PROJECT_ENVIRONMENT/bin/hf download marin-community/marin-tokenizer
+       $UV_PROJECT_ENVIRONMENT/bin/hf download NousResearch/Llama-2-7b-hf \
+           config.json tokenizer.json tokenizer.model tokenizer_config.json special_tokens_map.json
+
+   The second is the `reference_checkpoint` named in Delphi's model config; only its small config
+   and tokenizer files are read.
+
+3. **wandb.** `wandb login` once (or reuse `~/.netrc`). Jobs log offline; sync afterwards (below).
+
+## One-time data staging per group
+
+The staged data and caches live in `$DELPHI_DATA` (rorqual: `/project/rrg-epaq/shared/delphi_data`,
+readable by group `rrg-epaq`). **If `$DELPHI_DATA/manifest.json` and `$DELPHI_DATA/cache` already
+exist, skip this section.** To stage from scratch (about 76 GB of downloads and ~170 GB of caches):
+
+1. Accept the terms of the two gated datasets on Hugging Face, with the account you log in with:
+   [allenai/paloma](https://huggingface.co/datasets/allenai/paloma) and
+   [bigcode/starcoderdata](https://huggingface.co/datasets/bigcode/starcoderdata). Then, on the login
+   node: `$UV_PROJECT_ENVIRONMENT/bin/hf auth login`.
+2. Plan and download (login node; Nemotron-CC comes from data.commoncrawl.org):
+
+       cd $DELPHI/marin
+       S="$UV_PROJECT_ENVIRONMENT/bin/python experiments/dana/stage_delphi_data.py --root $DELPHI_DATA"
+       $S plan        # writes plan.json and manifest.json; deterministic (seed 0)
+       $S download    # 784 files; reruns skip complete files
+
+3. Build the caches on a CPU node (tokenization is too heavy for a login node):
+
+       sbatch experiments/dana/slurm/stage_cache.sbatch
+
+   The job ends with a report of staged tokens per component against what a 25B-token run needs;
+   any component marked `SHORT` would repeat data in runs that long. Rerunning `plan` with a larger
+   `--train-tokens`, then `download` and the cache job, tops the sample up.
+
+## Running
+
+Smoke test (a few minutes on one H100; it shortens the schedule, so its loss means nothing):
+
+    cd $DELPHI/marin
+    sbatch --time=0:30:00 experiments/dana/slurm/train.sbatch --slug 3e18 --run-id smoke-$USER \
+        --steps 200 --steps-per-eval 100 --max-eval-batches 10 --ckpt-minutes 2
+
+Full runs (`--slug` is one of 3e18, 9e18, 2e19, 3e19, 5e19, 9e19, 2e20, 3e20, 6e20):
+
+    sbatch experiments/dana/slurm/train.sbatch --slug 3e18 --seed 0
+    sbatch --gpus-per-node=h100:4 --ntasks-per-node=4 --time=24:00:00 \
+        experiments/dana/slurm/train.sbatch --slug 3e19 --seed 0
+
+- Checkpoints are written every 10 minutes to `$DELPHI/runs/<run-id>/checkpoints`. Resubmitting
+  the same command (same `--run-id`, or the same slug and seed) resumes from the latest one; this
+  survived a SIGKILL in testing.
+- The metric to compare is `eval/paloma/macro_loss` at the last step. Delphi's values for every
+  IsoFLOP run are in `marin-community/delphi-blog-data` (config `delphi-ladder`), e.g. 3e18:
+  3.5897 (d1024, batch 8, 37,335 steps).
+- Throughput on one H100 NVL (math-slurm): 3e18 runs at 2.2-2.3 steps/s (~75k tokens/s), about
+  4.5 h for the full 37,335 steps, using 17 GB of GPU memory. Cost scales with the budget.
+
+Sync wandb from a login node when a run finishes (project and entity come from `delphi_train.py`'s
+`--wandb-project` / `--wandb-entity`, default `delphi_dev` / `ep-rmt-ml-opt`):
+
+    $UV_PROJECT_ENVIRONMENT/bin/wandb sync $DELPHI/wandb/wandb/offline-run-*
+
+A resumed run writes a second offline directory with the same run id; sync both.
+
+## Single GPU box without Slurm (e.g. math-slurm)
+
+Same steps, with paths of your choice (put the venv, data and runs on fast local disk), and run
+`stage_delphi_data.py cache` and `delphi_train.py` directly under `nohup`. When killing a run over
+ssh, match the Python binary (`pgrep -f venv/bin/python`), not the run name: `pkill -f <name>`
+also matches the ssh shell that runs it.
+
+## Status
+
+- math-slurm (1x H100 NVL): environment, smoke runs, checkpoint/resume verified (17 Dec 2026).
+- rorqual: setup in progress; GPU driver compatibility with the CUDA 13 wheels and 4-GPU runs not
+  yet verified.
