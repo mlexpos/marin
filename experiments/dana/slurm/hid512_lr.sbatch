@@ -4,7 +4,7 @@
 #   1B   = steps 0..7,630  (decay from 6,104)     2.5B = steps 0..19,075 (decay from 15,260)
 #   5B   = the trunk itself (decay from 30,520).  Warmup 763 steps (1e8 tokens) for all three.
 # lr, adam_lr = MULT x the completed_adamh rule at B=32, T=2.5e9 (4.4548e-3, 4.6386e-4).
-#   sbatch hid512_lr.sbatch MULT           (env: ATTN=nvte|jax_flash, MANIFEST, PREFIX, CODE)
+#   sbatch hid512_lr.sbatch MULT           (SMOKE=1 for a 300-step check; env: ATTN=nvte|jax_flash, MANIFEST, PREFIX, CODE)
 # Resubmitting the same MULT resumes every unfinished run from its latest checkpoint.
 #SBATCH --job-name=h512
 #SBATCH --account=rrg-epaq_gpu
@@ -48,6 +48,12 @@ run() {  # NAME ARGS...: skip if finished, else start or resume
     && touch $OUT/$n/FINISHED
   echo "$n exit $? at $(date +%H:%M)"
 }
+if [ "${SMOKE:-0}" = 1 ]; then  # 300 steps, two full Paloma evals, attention check first; no branches
+  [ "$ATTN" = nvte ] && env $NOSLURM $UV_PROJECT_ENVIRONMENT/bin/python experiments/dana/check_attention_dp.py 2>&1 | grep -vE "^[WI][0-9]" | tail -6
+  run smoke-$T-$SLURM_JOB_ID --steps 300 --steps-per-eval 150 --ckpt-minutes 1000 --tags smoke --warmup-steps 30 --decay-steps 60
+  grep -E "rate:|paloma/macro|Traceback|Error" $OUT/smoke-$T-$SLURM_JOB_ID.log | grep -vE "Progress on:eval" | tail -8
+  exit 0
+fi
 run $T-5B --steps 38150 --decay-steps 7630 --keep-every 3052 --keep-until 15300 --tags wsd trunk T=5B &
 TP=$!
 branch() {  # START STEPS DECAY NAME
