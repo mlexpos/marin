@@ -170,13 +170,19 @@ def download(args):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".part"
         headers = {"Authorization": f"Bearer {hf_token()}"} if "huggingface.co" in url else {}
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers)) as r, open(tmp, "wb") as f:
-            while chunk := r.read(1 << 22):
-                f.write(chunk)
-        if size is not None and os.path.getsize(tmp) != size:
-            raise IOError(f"size mismatch {path}")
-        os.replace(tmp, path)
-        return path, "ok"
+        for attempt in range(5):  # a stalled connection otherwise hangs forever
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
+                    while chunk := r.read(1 << 22):
+                        f.write(chunk)
+                if size is not None and os.path.getsize(tmp) != size:
+                    raise IOError(f"size mismatch {path}")
+                os.replace(tmp, path)
+                return path, "ok"
+            except (OSError, IOError) as e:
+                print(f"retry {attempt + 1} {url}: {e}", flush=True)
+        raise IOError(f"failed after 5 attempts: {url}")
 
     done = 0
     with ThreadPoolExecutor(args.jobs) as ex:
