@@ -47,6 +47,21 @@ def main(out, heads=2):
     for n, p in model.named_parameters():
         res[f"w/{n}"] = p.detach().numpy()
         res[f"g/{n}"] = p.grad.numpy()
+    # one Gauss-Newton product of the SLQ operator (optim/slq_torch.py): r GN(r u), r = (sqrt(v) + eps)^(-1/2), fp32
+    from optim.slq_torch import GaussNewtonOperator
+
+    names = [n for n, _ in model.named_parameters()]
+    params = [p for _, p in model.named_parameters()]
+    gen = torch.Generator().manual_seed(1)
+    v = [torch.rand(p.shape, generator=gen) * 1e-4 + 1e-6 for p in params]
+    u = [torch.randn(p.shape, generator=gen) for p in params]
+    r = [1.0 / torch.sqrt(torch.sqrt(vi) + 1e-8) for vi in v]
+    op = GaussNewtonOperator(model, names, params, x, y, r=r, chunk=1, mode="jvp", cache=False)
+    gn_out = op(u)
+    for n, vi, ui, oi in zip(names, v, u, gn_out):
+        res[f"v/{n}"] = vi.numpy()
+        res[f"u/{n}"] = ui.numpy()
+        res[f"gn/{n}"] = oi.detach().numpy()
     np.savez(out, **res)
     print("loss", float(loss), "params", [n for n, _ in model.named_parameters()])
 

@@ -18,10 +18,10 @@ import numpy as np
 from experiments.dana.enoki.model import Enoki, EnokiConfig, loss_fn
 
 
-def load(z):
+def load(z, prefix="w/"):
     cfg = EnokiConfig(heads=int(z["heads"]), seq_len=int(z["seq"]), vocab=int(z["vocab"]))
     m = Enoki.init(cfg, jax.random.PRNGKey(0))
-    W = lambda n: jnp.asarray(z[f"w/{n}"])
+    W = lambda n: jnp.asarray(z[f"{prefix}{n}"])
 
     def lin(layer, arr):  # torch (out, in); haliax Linear weight is (Out..., In...) with out_first
         w = layer.weight
@@ -73,6 +73,36 @@ def main(path):
         worst = max(worst, rel)
         print(f"  {name:40s} grad rel {rel:.2e}")
     ok = abs(float(loss) - float(z["loss"])) < 1e-5 and worst < 1e-4
+
+    if "gn/lm_head.weight" in z:  # the SLQ operator r GN(r u) against PyTorch's GaussNewtonOperator
+        from dataclasses import dataclass as _dc
+
+        from levanter.optim.longmom import label_params
+        from levanter.optim.slq import GaussNewtonSLQ, SLQConfig
+
+        @_dc
+        class Ex:
+            tokens: hax.NamedArray
+            loss_weight: hax.NamedArray
+
+        jax.tree_util.register_dataclass(Ex, data_fields=["tokens", "loss_weight"], meta_fields=[])
+        info = label_params(m, "eu_adana", clip_mode="global")
+        slq = GaussNewtonSLQ(SLQConfig(slq_batch=x.axis_size("batch"), chunk_seqs=1, precision="highest"), info,
+                             logits_fn=lambda mm, ex: mm.logits(ex.tokens, attn="xla", dt=jnp.float32), Vocab=m.Vocab)
+        slq._build()
+        sub, rest = slq.split(m)
+        Rtree = jax.tree.map(lambda a: 1.0 / jnp.sqrt(jnp.sqrt(a) + 1e-8), eqx.filter(load(z, "v/"), slq.mask))
+        U = eqx.filter(load(z, "u/"), slq.mask)
+        chunks, n_tokens, _ = slq.chunk_batch(Ex(x, hax.ones(x.axes)), 1)
+        out = slq._gn(sub, rest, Rtree, chunks, n_tokens, U)
+        gworst = 0.0
+        for name, acc in torch_names(m):
+            got = np.asarray(acc(out).array).reshape(z[f"gn/{name}"].shape)
+            want = z[f"gn/{name}"]
+            rel = float(np.linalg.norm(got - want) / max(np.linalg.norm(want), 1e-30))
+            gworst = max(gworst, rel)
+        print(f"SLQ operator r GN(r u) vs PyTorch GaussNewtonOperator: worst per-tensor rel {gworst:.2e}")
+        ok = ok and gworst < 1e-4
     print("MODEL PARITY OK" if ok else "MODEL PARITY FAIL")
     sys.exit(0 if ok else 1)
 
