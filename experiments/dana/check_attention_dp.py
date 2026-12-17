@@ -22,6 +22,7 @@ DOC_LENS = [731, 17, 300, 4096, 23, 9]  # rows with 6, 241, 14, 1, 179, 456 docu
 
 def ids_for(n_rows):
     rows = [np.arange(S) // DOC_LENS[i % len(DOC_LENS)] for i in range(n_rows)]
+    rows[0] = np.where(np.arange(S) < S - 1000, rows[0], -1)  # trailing eval padding (segment ID -1)
     return jnp.asarray(np.stack(rows), dtype=jnp.int32)
 
 

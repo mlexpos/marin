@@ -83,6 +83,7 @@ MODELS = {
     "3e20": ModelSpec(
         2304, 23, 18, 9216, 128, 35510, 0.004878221521523273, 0.00033996075743610645, 0.99980001, 3.5698237912888785e-8
     ),
+    "hid512": ModelSpec(512, 6, 4, 2048, 32, 38150, 0.004454772721, 0.000463862, 0.9999, 2.616295e-08),
     "6e20": ModelSpec(
         2432, 24, 19, 9728, 128, 57061, 0.004231208493199293, 0.0002681844758689343, 0.99980001, 4.5252432903428175e-08
     ),
@@ -125,6 +126,11 @@ def data_config(manifest: dict, cache_root: str) -> LmDataConfig:
 def build_config(args) -> TrainLmConfig:
     spec = MODELS[args.slug]
     steps = args.steps or spec.num_train_steps
+    lr = args.lr if args.lr is not None else spec.learning_rate
+    adam_lr = args.adam_lr if args.adam_lr is not None else spec.adam_lr
+    warmup = args.warmup_steps if args.warmup_steps is not None else 0.1
+    decay = args.decay_steps if args.decay_steps is not None else 0.2
+    keep = [dict(every=args.keep_every, until=args.keep_until)] if args.keep_every else [dict(every=10000)]
     run_id = args.run_id or f"delphi-{args.slug}-seed{args.seed}"
     model = Qwen3Config(
         hidden_dim=spec.hidden_dim,
@@ -145,7 +151,7 @@ def build_config(args) -> TrainLmConfig:
         use_layer_norm_weight=True,
         upcast_attn=False,
         scan_layers=True,
-        gradient_checkpointing=True,
+        gradient_checkpointing=not args.no_grad_ckpt,
         attn_backend=AttentionBackend.NVTE_PACKED if args.attn_backend == "nvte" else AttentionBackend.JAX_FLASH,
         flash_attention_block_size=None,
         reference_checkpoint="NousResearch/Llama-2-7b-hf",
@@ -157,16 +163,16 @@ def build_config(args) -> TrainLmConfig:
         ),
     )
     optimizer = AdamHConfig(
-        learning_rate=spec.learning_rate,
-        adam_lr=spec.adam_lr,
+        learning_rate=lr,
+        adam_lr=adam_lr,
         beta1=0.9,
         beta2=spec.beta2,
         epsilon=spec.epsilon,
         max_grad_norm=0.1,
         weight_decay=0.1,
         lr_schedule="linear",
-        warmup=0.1,
-        decay=0.2,
+        warmup=warmup,
+        decay=decay,
         min_lr_ratio=0.0,
         rewarmup=0.0,
     )
@@ -182,7 +188,8 @@ def build_config(args) -> TrainLmConfig:
             name=run_id,
             mode=args.wandb_mode,
             resume="allow",
-            tags=[f"slug={args.slug}", "delphi-repro", "gpu"],
+            tags=[f"slug={args.slug}", "delphi-repro", "gpu", *args.tags],
+            group=args.wandb_group,
             save_code=False,
         ),
         mp=jmp.get_policy("p=f32,c=bf16,o=bf16"),
@@ -217,13 +224,13 @@ def build_config(args) -> TrainLmConfig:
         profiler=ProfilerConfig(enabled=False, start_step=5, num_steps=25, perfetto_link=False),
         checkpointer=CheckpointerConfig(
             base_path=os.path.join(out, "checkpoints"),
-            keep=None,
+            keep=keep,
             save_interval=timedelta(minutes=args.ckpt_minutes),
             append_run_id_to_base_path=False,
             delete_old_temp_checkpoints=True,
             keep_last_temporary_checkpoints=1,
         ),
-        initialize_from=None,
+        initialize_from=args.initialize_from,
         load_checkpoint=None,
         load_checkpoint_path=None,
         allow_partial_checkpoint=False,
@@ -269,6 +276,16 @@ def main():
     p.add_argument("--wandb-project", default="delphi_dev")
     p.add_argument("--wandb-mode", default="offline")
     p.add_argument("--attn-backend", choices=("jax_flash", "nvte"), default="nvte")
+    p.add_argument("--lr", type=float, default=None, help="hyperball (matrix) lr; default = the spec's")
+    p.add_argument("--adam-lr", type=float, default=None, help="Adam lr for embeddings/norms; default = the spec's")
+    p.add_argument("--warmup-steps", type=int, default=None, help="absolute warmup steps (default 10%% of steps)")
+    p.add_argument("--decay-steps", type=int, default=None, help="absolute linear-decay steps (default 20%% of steps)")
+    p.add_argument("--keep-every", type=int, default=None, help="permanent checkpoint every N steps")
+    p.add_argument("--keep-until", type=int, default=None)
+    p.add_argument("--initialize-from", default=None, help="trainer checkpoint to branch from (WSD decay branch)")
+    p.add_argument("--wandb-group", default=None)
+    p.add_argument("--tags", nargs="*", default=[])
+    p.add_argument("--no-grad-ckpt", action="store_true", help="no rematerialisation (small models; same numerics)")
     args = p.parse_args()
     if args.attn_backend == "nvte":
         from transformer_engine.jax.sharding import MeshResource, global_shard_guard  # noqa: PLC0415

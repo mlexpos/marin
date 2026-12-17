@@ -519,7 +519,9 @@ def _packed_nvte(q, k, v, q_ids, kv_ids, scale: float, training: bool):
     capacity = 128
     full_capacity = q.shape[1] + 1
     changes = jnp.diff(q_ids, axis=1)
-    invalid = jnp.any(q_ids != kv_ids) | jnp.any(changes < 0)
+    # Eval rows end in padding with segment ID -1 (TokenSeqDataset valid_tokens); a drop is allowed only into it.
+    # Padding never attends to, or is attended by, valid tokens under either mask, so valid outputs are unchanged.
+    invalid = jnp.any(q_ids != kv_ids) | jnp.any((changes < 0) & (q_ids[:, 1:] != -1))
     changes = eqx.error_if(changes, invalid, "Expected matching increasing document IDs")
     n_segments = jnp.max(jnp.sum(changes != 0, axis=1)) + 1
 
