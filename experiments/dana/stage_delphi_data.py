@@ -93,13 +93,14 @@ def hf_tree(repo, rev):
     return items
 
 
-def sample_until(rng, files, need_bytes):
-    """files: list of (url, size_or_None, est_bytes). Uniform order, stop once est_bytes covers need."""
+def sample_until(rng, files, need_bytes, min_files=1):
+    """files: list of (url, size_or_None, est_bytes). Uniform order, stop once est_bytes covers need
+    and at least min_files are taken (so the sample represents the component's sub-sources)."""
     order = files[:]
     rng.shuffle(order)
     out, tot = [], 0
     for f in order:
-        if tot >= need_bytes:
+        if tot >= need_bytes and len(out) >= min_files:
             break
         out.append(f)
         tot += f[2]
@@ -122,14 +123,14 @@ def plan(args):
     files = [(f"https://huggingface.co/datasets/bigcode/starcoderdata/resolve/main/{i['path']}", i["size"], i["size"]) for i in sc]
     comps["starcoderdata"] = dict(
         weight=STARCODER_W, text_key="content", split="train",
-        files=sample_until(rng, files, need(STARCODER_W) / TOK_PER_BYTE["starcoder"]),
+        files=sample_until(rng, files, need(STARCODER_W) / TOK_PER_BYTE["starcoder"], min_files=40),
     )
 
     pp = [i for i in hf_tree("EleutherAI/proof-pile-2", PROOFPILE_REV) if "/train/" in i["path"] and i["path"].endswith(".jsonl.zst")]
     files = [(f"https://huggingface.co/datasets/EleutherAI/proof-pile-2/resolve/{PROOFPILE_REV}/{i['path']}", i["size"], i["size"]) for i in pp]
     comps["proofpile_2"] = dict(
         weight=PROOFPILE_W, text_key="text", split="train",
-        files=sample_until(rng, files, need(PROOFPILE_W) / TOK_PER_BYTE["proofpile"]),
+        files=sample_until(rng, files, need(PROOFPILE_W) / TOK_PER_BYTE["proofpile"], min_files=12),
     )
 
     pal = hf_tree("allenai/paloma", "main")
