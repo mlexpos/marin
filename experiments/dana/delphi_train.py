@@ -125,6 +125,11 @@ def data_config(manifest: dict, cache_root: str) -> LmDataConfig:
 
 def build_config(args) -> TrainLmConfig:
     spec = MODELS[args.slug]
+    # Flags of this script that other entry points (dana_train.py) may not define.
+    for k, v in dict(lr=None, adam_lr=None, warmup_steps=None, decay_steps=None, keep_every=None, keep_until=None,
+                     initialize_from=None, wandb_group=None, tags=[], no_grad_ckpt=False).items():
+        if not hasattr(args, k):
+            setattr(args, k, v)
     steps = args.steps or spec.num_train_steps
     lr = args.lr if args.lr is not None else spec.learning_rate
     adam_lr = args.adam_lr if args.adam_lr is not None else spec.adam_lr
