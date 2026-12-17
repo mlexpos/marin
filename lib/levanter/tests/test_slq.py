@@ -126,3 +126,20 @@ def test_lanczos_quadrature_on_diagonal_operator():
     halves = f @ res["block"]
     np.testing.assert_allclose(halves, [np.sum(z[:200] ** 2 * lam[:200] / (lam[:200] + D)),
                                         np.sum(z[200:] ** 2 * lam[200:] / (lam[200:] + D))], rtol=3e-2)
+
+
+def test_fp32_floor_switch():
+    """TF32 refreshes fall back to full precision once Delta_next / (2^-11 lam_max_prev) < fp32_floor."""
+    cfg, Vocab, model, example = _setup()
+    info = label_params(model, "adamh")
+    st = _long_state(model)
+    slq = GaussNewtonSLQ(SLQConfig(slq_batch=2, chunk_seqs=1, m_max=16, precision="default", fp32_floor=2.0),
+                         info, Vocab=Vocab)
+    first = slq.run(model, st, example, D_check=[1e-3, 1e-3], adana_eps=1e-8, refresh_index=0)
+    assert first["precision"] == "default" and np.isnan(first["floor_ratio"])  # no previous lam_max
+    lam = slq.lam_prev
+    assert lam == pytest.approx(first["lam_max"])
+    above = slq.run(model, st, example, D_check=[1.0, 4.1 * 2.0**-11 * lam], adana_eps=1e-8, refresh_index=1)
+    assert above["precision"] == "default" and above["floor_ratio"] == pytest.approx(4.1)
+    below = slq.run(model, st, example, D_check=[1.0, 1.9 * 2.0**-11 * slq.lam_prev], adana_eps=1e-8, refresh_index=2)
+    assert below["precision"] == "highest" and below["floor_ratio"] == pytest.approx(1.9)

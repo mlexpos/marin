@@ -95,7 +95,8 @@ class Refresher:
             self.sched, self.ratio, self.max_gap = ((2.0, 128),), 2.0 ** 0.25, 100000
         else:
             self.sched, self.ratio, self.max_gap = (), 2.0, max(50, num_steps // 8)
-        self.slq_cfg = SLQConfig(m_max=args.slq_m, slq_batch=args.slq_batch, precision=args.slq_precision)
+        self.slq_cfg = SLQConfig(m_max=args.slq_m, slq_batch=args.slq_batch, precision=args.slq_precision,
+                                 fp32_floor=args.slq_fp32_floor)
         self.slq = None
         self.treedef = None
         self.diag = []
@@ -135,10 +136,12 @@ class Refresher:
         S = self.opt.s * self.opt.tokens_per_step
         row = dict(t=t, N=N_now, ratio=min(S / max(N_now, 1e-12), self.opt.cap), m_used=res["m_used"], gap=res["gap"],
                    aitken=res["corr"], accepted=float(res["accepted"]), lam_max=res["lam_max"], trF=res["trF"],
-                   seconds=res["seconds"], n_seqs=res["n_seqs"], Delta=D_now, next=nxt)
+                   seconds=res["seconds"], n_seqs=res["n_seqs"], Delta=D_now, next=nxt,
+                   fp32=float(res["precision"] == "highest"), floor_ratio=res["floor_ratio"])
         levanter.tracker.log({f"slq/{k}": v for k, v in row.items()}, step=t)
-        logger.info("SLQ refresh t=%d: N=%.4g r=%.4g m=%d gap=%.3g aitken=%.3f accepted=%s %.1fs (next %d)", t, N_now,
-                    row["ratio"], res["m_used"], res["gap"], res["corr"], res["accepted"], res["seconds"], nxt)
+        logger.info("SLQ refresh t=%d: N=%.4g r=%.4g m=%d gap=%.3g aitken=%.3f accepted=%s %s %.1fs (next %d)", t, N_now,
+                    row["ratio"], res["m_used"], res["gap"], res["corr"], res["accepted"], res["precision"],
+                    res["seconds"], nxt)
         if jax.process_index() == 0:
             self.diag.append(dict(row, nodes=res["nodes"], w=res["w_count"]))
             os.makedirs(os.path.dirname(self.diag_path), exist_ok=True)
@@ -181,11 +184,22 @@ def main():
     p.add_argument("--tstar", type=float, default=1.0, help="hand arms: t* in steps")
     p.add_argument("--kappa", type=float, default=0.75)
     p.add_argument("--slq-batch", type=int, default=32, help="SLQ sequences, total over all devices")
-    p.add_argument("--slq-m", type=int, default=128)
-    p.add_argument("--slq-precision", default="highest", choices=("highest", "high", "default"))
+    # class defaults as in the PyTorch study (q_study.sh): Adam arms m 128 in fp32; muon arms m 512 in TF32 with the
+    # fp32 floor at 2
+    p.add_argument("--slq-m", type=int, default=None, help="Lanczos steps (default: 128 Adam arms, 512 muon arms)")
+    p.add_argument("--slq-precision", default=None, choices=("highest", "high", "default"),
+                   help="default: highest (fp32) for Adam arms, default (TF32) for muon arms")
+    p.add_argument("--slq-fp32-floor", type=float, default=None, help="default: 0 Adam arms, 2 muon arms")
     args = p.parse_args()
     args.run_id_resolved = args.run_id or f"dana-{args.arm}-{args.slug}-seed{args.seed}"
     args.run_id = args.run_id_resolved
+    muon_arm = args.arm in MUON_ARMS
+    if args.slq_m is None:
+        args.slq_m = 512 if muon_arm else 128
+    if args.slq_precision is None:
+        args.slq_precision = "default" if muon_arm else "highest"
+    if args.slq_fp32_floor is None:
+        args.slq_fp32_floor = 2.0 if muon_arm else 0.0
 
     config = delphi.build_config(args)
     opt = build_optimizer(args, config.optimizer)

@@ -137,11 +137,12 @@ also matches the ssh shell that runs it.
 - rorqual: setup in progress; GPU driver compatibility with the CUDA 13 wheels and 4-GPU runs not
   yet verified.
 
-## Optional packed attention on one NVIDIA GPU
+## Packed attention (Transformer Engine)
 
-Delphi defaults to `--attn-backend jax_flash` even when Transformer Engine is installed.
-Pass `--attn-backend nvte` to select the packed kernel explicitly. Use separate run IDs and
-keep the backend fixed within an optimizer comparison. The fused kernel changes BF16 rounding.
+Delphi runs (`delphi_train.py`, `dana_train.py`) default to `--attn-backend nvte`, the packed
+Transformer Engine kernel (1.52x over JAX Flash in the benchmark below). Pass `--attn-backend
+jax_flash` where Transformer Engine is not installed. Keep the backend fixed within an optimizer
+comparison: the fused kernel changes BF16 rounding.
 
 The tested setup used Python 3.12, JAX 0.11.1, CUDA 13, cuDNN 9.20 and Transformer Engine
 2.21.0 on one H100 NVL. In a separate copy of the GPU environment, use a CUDA 13 toolkit
@@ -161,7 +162,10 @@ python experiments/dana/check_attention.py
 The check covers causal masking, cross-document isolation in forward and backward passes,
 and selected BF16 outputs against an FP32 calculation. The kernel expects unpadded, causal
 self-attention with matching nondecreasing document IDs, at most 128 documents per row,
-and no dropout. It rejects unsupported masks. Multi-GPU runs have not been validated.
+and no dropout. It rejects unsupported masks. Rows with 128 or more documents (Paloma
+twitterAAE has up to ~290 tweets per row) switch to a descriptor sized to the row.
+`check_attention_dp.py` checks such rows against a dense FP32 reference, on one GPU and
+data-parallel over all GPUs (verified on 4x H100: identical to one GPU).
 
 From the repository root, use the staged data to measure 40 updates with the original
 38,014-step schedule. The benchmark stops before final evaluation. It prints a batch hash

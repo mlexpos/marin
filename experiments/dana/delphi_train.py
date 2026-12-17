@@ -268,7 +268,7 @@ def main():
     p.add_argument("--wandb-entity", default="ep-rmt-ml-opt")
     p.add_argument("--wandb-project", default="delphi_dev")
     p.add_argument("--wandb-mode", default="offline")
-    p.add_argument("--attn-backend", choices=("jax_flash", "nvte"), default="jax_flash")
+    p.add_argument("--attn-backend", choices=("jax_flash", "nvte"), default="nvte")
     args = p.parse_args()
     if args.attn_backend == "nvte":
         from transformer_engine.jax.sharding import MeshResource, global_shard_guard  # noqa: PLC0415

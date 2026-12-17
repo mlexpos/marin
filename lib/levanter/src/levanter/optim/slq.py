@@ -177,6 +177,9 @@ class SLQConfig:
     slq_batch: int = 32  # sequences, total over all devices
     chunk_seqs: int = 0  # sequences per GN chunk (0: one per data-parallel device)
     precision: str = "highest"  # matmul precision inside the products (highest = fp32, default = TF32 on GPUs)
+    # with precision != highest, a refresh runs at highest once Delta_next / (2^-11 lam_max_prev) < fp32_floor (PyTorch
+    # adana-slq --slq_fp32_floor: below ~2, TF32 rounding of a product reaches the count's threshold; 0 disables)
+    fp32_floor: float = 0.0
     seed: int = 1234
     abs_gap: bool = False
 
@@ -200,6 +203,8 @@ class GaussNewtonSLQ:
         self.mask = measure_mask(info)
         self._step = None
         self._init = None
+        self._steps = {}
+        self.lam_prev = float("nan")
 
     # ---- jitted pieces
     def _jit(self, fn):
@@ -207,8 +212,9 @@ class GaussNewtonSLQ:
             return hax.named_jit(fn, axis_resources=self.pmap)
         return eqx.filter_jit(fn)
 
-    def _build(self):
+    def _build(self, precision: str | None = None):
         cfg = self.cfg
+        precision = precision or cfg.precision
         logits_fn = self.logits_fn
         Vocab = self.Vocab
         cmap = self.cmap
@@ -232,7 +238,7 @@ class GaussNewtonSLQ:
 
             acc0 = jax.tree.map(jnp.zeros_like, sub)
             ctx = hax.axis_mapping(cmap) if cmap is not None else _nullcontext()
-            with jax.default_matmul_precision(cfg.precision), ctx:
+            with jax.default_matmul_precision(precision), ctx:
                 out = hax.fold(body, Chunk)(acc0, chunks)
             return jax.tree.map(lambda r, x: r * x, R, out)
 
@@ -255,9 +261,10 @@ class GaussNewtonSLQ:
             v_next = jax.tree.map(lambda x: x / jnp.where(b > 0, b, 1.0), w)
             return C, a, b, v_next, v
 
-        self._init = self._jit(init)
-        self._step = self._jit(step)
-        self._gn = self._jit(gn)
+        if self._init is None:
+            self._init = self._jit(init)
+        self._steps[precision] = (self._jit(step), self._jit(gn))
+        self._step, self._gn = self._steps[precision]
 
     # ---- inputs
     def split(self, model):
@@ -292,9 +299,14 @@ class GaussNewtonSLQ:
     # ---- one refresh
     def run(self, model, long_state: LongMomentumState, example, *, D_check, adana_eps: float, refresh_index: int,
             n_devices: int = 1):
-        if self._step is None:
-            self._build()
         cfg = self.cfg
+        floor_ratio = float("nan")
+        if cfg.precision != "highest" and cfg.fp32_floor > 0 and np.isfinite(self.lam_prev) and self.lam_prev > 0:
+            floor_ratio = float(D_check[-1]) / (2.0**-11 * self.lam_prev)
+        precision = "highest" if floor_ratio < cfg.fp32_floor else cfg.precision
+        if precision not in self._steps:
+            self._build(precision)
+        self._step, self._gn = self._steps[precision]
         t0 = time.time()
         sub, rest = self.split(model)
         R = self.preconditioner(sub, long_state, adana_eps)
@@ -326,6 +338,9 @@ class GaussNewtonSLQ:
             w_count = res["weights"] * corr
         else:
             w_count = res["block"][:, self.long_blocks].sum(axis=1) * corr
+        if np.isfinite(res["lam_max"]):  # the top Ritz value converges early: kept even from a rejected refresh (as PyTorch)
+            self.lam_prev = float(res["lam_max"])
+        res.update(precision=precision, floor_ratio=floor_ratio)
         res.update(accepted=bool(accepted), corr=corr, w_count=w_count, seconds=time.time() - t0, n_seqs=nb,
                    n_tokens=float(n_tokens), trF=float(np.sum(res["weights"] * np.maximum(res["nodes"], 0.0))))
         return res
