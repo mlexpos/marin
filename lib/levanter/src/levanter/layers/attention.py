@@ -514,37 +514,82 @@ def _packed_nvte(q, k, v, q_ids, kv_ids, scale: float, training: bool):
         fused_attn,
     )
 
+    # Training rows (web documents) have few segments; some eval sets do not (Paloma twitterAAE: up to ~290
+    # tweets per 4096-token row). Use the small descriptor when every row fits, else one sized to the row.
     capacity = 128
+    full_capacity = q.shape[1] + 1
     changes = jnp.diff(q_ids, axis=1)
-    invalid = jnp.any(q_ids != kv_ids) | jnp.any(changes < 0) | jnp.any(jnp.sum(changes != 0, axis=1) >= capacity)
-    changes = eqx.error_if(
-        changes, invalid, "Expected matching increasing document IDs and at most 128 segments per row"
+    invalid = jnp.any(q_ids != kv_ids) | jnp.any(changes < 0)
+    changes = eqx.error_if(changes, invalid, "Expected matching increasing document IDs")
+    n_segments = jnp.max(jnp.sum(changes != 0, axis=1)) + 1
+
+    def attend(cap, changes, q, k, v):
+        def lengths_and_offsets(row):
+            size = row.size + 1
+            cuts = jnp.flatnonzero(row, size=cap - 1, fill_value=size - 1) + 1
+            edges = jnp.concatenate((jnp.array([0]), cuts, jnp.array([size]))).astype(jnp.int32)
+            lengths = jnp.diff(edges)
+            # TE flattens valid starts across rows. A terminal offset duplicates the next row's start.
+            starts = jnp.where(lengths > 0, edges[:-1], -1)
+            return jnp.where(lengths > 0, lengths, -1), jnp.pad(starts, (0, 1), constant_values=-1)
+
+        lengths, offsets = jax.vmap(lengths_and_offsets)(changes)
+        return fused_attn(
+            (q, k, v),
+            None,
+            SequenceDescriptor.from_seqlens_and_offsets(lengths, offsets),
+            None,
+            attn_bias_type=AttnBiasType.NO_BIAS,
+            attn_mask_type=AttnMaskType.PADDING_CAUSAL_MASK,
+            qkv_layout=QKVLayout.THD_THD_THD,
+            softmax_type=AttnSoftmaxType.VANILLA_SOFTMAX,
+            scaling_factor=scale,
+            dropout_probability=0.0,
+            is_training=training,
+            max_segments_per_seq=cap,
+        )
+
+    return jax.lax.cond(
+        n_segments < capacity,
+        functools.partial(attend, capacity),
+        functools.partial(attend, full_capacity),
+        changes,
+        q,
+        k,
+        v,
     )
 
-    def lengths_and_offsets(row):
-        size = row.size + 1
-        cuts = jnp.flatnonzero(row, size=capacity - 1, fill_value=size - 1) + 1
-        edges = jnp.concatenate((jnp.array([0]), cuts, jnp.array([size]))).astype(jnp.int32)
-        lengths = jnp.diff(edges)
-        # TE flattens valid starts across rows. A terminal offset duplicates the next row's start.
-        starts = jnp.where(lengths > 0, edges[:-1], -1)
-        return jnp.where(lengths > 0, lengths, -1), jnp.pad(starts, (0, 1), constant_values=-1)
 
-    lengths, offsets = jax.vmap(lengths_and_offsets)(changes)
-    return fused_attn(
-        (q, k, v),
-        None,
-        SequenceDescriptor.from_seqlens_and_offsets(lengths, offsets),
-        None,
-        attn_bias_type=AttnBiasType.NO_BIAS,
-        attn_mask_type=AttnMaskType.PADDING_CAUSAL_MASK,
-        qkv_layout=QKVLayout.THD_THD_THD,
-        softmax_type=AttnSoftmaxType.VANILLA_SOFTMAX,
-        scaling_factor=scale,
-        dropout_probability=0.0,
-        is_training=training,
-        max_segments_per_seq=capacity,
-    )
+def _packed_nvte_sharded(q, k, v, q_ids, kv_ids, scale: float, training: bool, batch_axes, head_axes):
+    """Run `_packed_nvte` per batch shard.
+
+    The packed descriptor (per-row lengths/offsets) is built from the row's document IDs. Under data
+    parallelism TE's custom partitioner sees only the local rows of q but the global descriptor, so the
+    call is wrapped in a shard_map over the batch (and head) mesh axes: every array is then local.
+    """
+
+    def physical(axes):
+        out = []
+        for ax in pspec_for_axis(axes):
+            if ax is None:
+                continue
+            out += list(ax) if isinstance(ax, tuple) else [ax]
+        return tuple(out) or None
+
+    mesh = hax.partitioning._get_mesh()
+    b_spec, h_spec = physical(batch_axes), physical(head_axes)
+    fn = functools.partial(_packed_nvte, scale=scale, training=training)
+    if mesh is None or mesh.empty or (b_spec is None and h_spec is None):
+        return fn(q, k, v, q_ids, kv_ids)
+    qkv_spec = PartitionSpec(b_spec, None, h_spec, None)
+    ids_spec = PartitionSpec(b_spec, None)
+    return jax.shard_map(
+        fn,
+        mesh=mesh,
+        in_specs=(qkv_spec, qkv_spec, qkv_spec, ids_spec, ids_spec),
+        out_specs=qkv_spec,
+        check_vma=False,
+    )(q, k, v, q_ids, kv_ids)
 
 
 def _te_flash_attention(
@@ -657,7 +702,9 @@ def _te_flash_attention(
             or dropout
         ):
             raise ValueError("Packed NVTE requires causal self-attention with document IDs and no dropout")
-        attn_output = _packed_nvte(q_, k_, v_, *segment_ids_for_te, scaling_factor, is_training)
+        attn_output = _packed_nvte_sharded(
+            q_, k_, v_, *segment_ids_for_te, scaling_factor, is_training, q_class["B"], q_class["H"]
+        )
     else:
         sequence_descriptor = SequenceDescriptor.from_seqlens((q_seqlens, kv_seqlens), segment_ids=segment_ids_for_te)
 
