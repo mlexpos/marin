@@ -172,7 +172,7 @@ def build_config(args) -> TrainLmConfig:
     optimizer = AdamHConfig(
         learning_rate=lr,
         adam_lr=adam_lr,
-        beta1=0.9,
+        beta1=args.beta1,
         beta2=args.beta2 if args.beta2 is not None else spec.beta2,
         epsilon=args.epsilon if args.epsilon is not None else spec.epsilon,
         max_grad_norm=0.1,
@@ -251,7 +251,7 @@ def build_config(args) -> TrainLmConfig:
         optimizer=optimizer,
         train_seq_len=SEQUENCE_LENGTH,
         data_seed=None,
-        z_loss_weight=1e-7,
+        z_loss_weight=args.z_loss,
         initialize_from_hf=False,
         initialize_from_checkpoint_path=None,
         initialize_model_from_checkpoint_path=None,
@@ -288,6 +288,8 @@ def main():
     p.add_argument("--batch-size", type=int, default=None, help="sequences per step; default = the spec's")
     p.add_argument("--epsilon", type=float, default=None, help="Adam epsilon; default = the spec's")
     p.add_argument("--beta2", type=float, default=None, help="Adam beta2; default = the spec's")
+    p.add_argument("--beta1", type=float, default=0.9, help="Adam beta1 (Delphi default 0.9)")
+    p.add_argument("--z-loss", type=float, default=1e-7, help="z-loss weight (Delphi default 1e-7)")
     p.add_argument("--adam-lr", type=float, default=None, help="Adam lr for embeddings/norms; default = the spec's")
     p.add_argument("--warmup-steps", type=int, default=None, help="absolute warmup steps (default 10%% of steps)")
     p.add_argument("--decay-steps", type=int, default=None, help="absolute linear-decay steps (default 20%% of steps)")
