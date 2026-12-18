@@ -489,10 +489,13 @@ def long_momentum(spec: LongMomentumSpec, learning_rate, adam_lr) -> optax.Gradi
                    ortho, new_buf)
         upd, mu, nu, m, v, gam = (_unpack(res, k) for k in range(6))
 
-        levanter.tracker.jit_log(
-            {"longmom/ratio": r, "longmom/A": A, "longmom/Delta": D, "longmom/N": n_count,
-             "longmom/have_quad": state.have_quad.astype(jnp.float32)}
-        )
+        logs = {"longmom/ratio": r, "longmom/A": A, "longmom/Delta": D, "longmom/N": n_count,
+                "longmom/have_quad": state.have_quad.astype(jnp.float32)}
+        lg = gamma_log10(gam)
+        if lg is not None:
+            logs.update({"longmom/log10_gamma_min": jnp.min(lg), "longmom/log10_gamma_med": jnp.median(lg),
+                         "longmom/log10_gamma_max": jnp.max(lg)})
+        levanter.tracker.jit_log(logs)
         new_state = state._replace(count=count_inc, mu=mu, nu=nu, m=m, v=v, gamma=gam)
         return upd, new_state
 
@@ -500,6 +503,35 @@ def long_momentum(spec: LongMomentumSpec, learning_rate, adam_lr) -> optax.Gradi
 
 
 # --------------------------------------------------------------------------------------------------- state access
+def gamma_log10(gamma_tree):
+    """log10 of every measured matrix's gamma (eta_peak ||W||/||u|| on the hyperball), flattened; stacked layers give one
+    entry per layer. Used for the per-step min / median / max in the tracker."""
+    xs = [jnp.ravel(_raw(x)).astype(jnp.float32) for x in jax.tree.leaves(gamma_tree)]
+    return jnp.log10(jnp.concatenate(xs)) if xs else None
+
+
+def gamma_table(info_tree, params, gamma_tree):
+    """Host-side table of the stored gammas: (names, gamma, ||W||), one entry per matrix (per layer for stacked layers), in a
+    fixed order. ||u|| = eta_peak ||W|| / gamma on the hyperball roles."""
+    rows = []
+
+    def f(i, p, g):
+        if i.measure and g is not None:
+            ga = np.ravel(np.asarray(jax.device_get(_raw(g)), dtype=np.float64))
+            wa = np.ravel(np.asarray(jax.device_get(_matrix_norm(_raw(p).astype(jnp.float32))), dtype=np.float64))
+            if wa.size == 1 and ga.size > 1:
+                wa = np.full_like(ga, wa[0])
+            names = [i.path] if ga.size == 1 else [f"{i.path}[{k}]" for k in range(ga.size)]
+            rows.append((names, ga, wa))
+        return None
+
+    _map(f, info_tree, params, gamma_tree)
+    names = [n for r in rows for n in r[0]]
+    gam = np.concatenate([r[1] for r in rows]) if rows else np.zeros(0)
+    wn = np.concatenate([r[2] for r in rows]) if rows else np.zeros(0)
+    return names, gam, wn
+
+
 def find_long_state(opt_state) -> LongMomentumState:
     found = [x for x in jax.tree.leaves(opt_state, is_leaf=lambda x: isinstance(x, LongMomentumState))
              if isinstance(x, LongMomentumState)]

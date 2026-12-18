@@ -38,6 +38,7 @@ from levanter.optim.longmom import (  # noqa: E402
     AdamHDanaConfig,
     MuonHDanaConfig,
     find_long_state,
+    gamma_table,
     label_params,
     replace_long_state,
 )
@@ -142,10 +143,14 @@ class Refresher:
         logger.info("SLQ refresh t=%d: N=%.4g r=%.4g m=%d gap=%.3g aitken=%.3f accepted=%s %s %.1fs (next %d)", t, N_now,
                     row["ratio"], res["m_used"], res["gap"], res["corr"], res["accepted"], res["precision"],
                     res["seconds"], nxt)
+        # per-matrix gamma = eta_peak ||W||/||u|| used by this refresh's operator, and ||W|| (so ||u|| = eta_peak ||W||/gamma)
+        g_names, g_val, g_wn = gamma_table(label_params(self.vanilla(state.model), self.family), self.vanilla(state.model),
+                                           long.gamma)
         if jax.process_index() == 0:
-            self.diag.append(dict(row, nodes=res["nodes"], w=res["w_count"]))
+            self.diag.append(dict(row, nodes=res["nodes"], w=res["w_count"], gamma=g_val, wnorm=g_wn))
             os.makedirs(os.path.dirname(self.diag_path), exist_ok=True)
-            np.savez(self.diag_path, **{k: np.array([d[k] for d in self.diag]) for k in self.diag[0]})
+            np.savez(self.diag_path, gamma_names=np.array(g_names), peak_lr=np.float64(self.opt.lr),
+                     **{k: np.array([d[k] for d in self.diag]) for k in self.diag[0]})
         return dataclasses.replace(state, opt_state=replace_long_state(state.opt_state, new_long))
 
 
