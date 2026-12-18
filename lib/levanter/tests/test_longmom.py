@@ -15,6 +15,8 @@ from levanter.optim.longmom import (
     AdamHDanaConfig,
     MuonHDanaConfig,
     find_long_state,
+    gamma_log10,
+    gamma_table,
     info_leaves,
     label_params,
     replace_long_state,
@@ -157,3 +159,27 @@ def test_measured_ratio_reads_quadrature():
     r, n = _ratio(cfg.spec(), st, jnp.float32(1.0), jnp.float32(D))
     assert float(n) == pytest.approx(1000.0 / (1.0 + D), rel=1e-6)
     assert float(r) == pytest.approx(32.0 * (1.0 + D) / 1000.0, rel=1e-6)
+
+
+def test_gamma_table_and_log():
+    """gamma_table lists every measured matrix (one row per layer when stacked) with gamma > 0 and ||W|| of the params,
+    and gamma_log10 is the log of the same values."""
+    model = _tiny_model()
+    model1, state, _ = _run(AdamHDanaConfig(ratio_mode="hand", tstar=3.0, kappa=0.75, **COMMON), model)
+    info = label_params(model1, "adamh")
+    st = find_long_state(state)
+    names, gam, wn = gamma_table(info, model1, st.gamma)
+    n_rows = 0
+    for i, p in zip(info_leaves(info), jax.tree.leaves(model1)):
+        if i.measure:
+            n_rows += p.shape[0] if p.ndim > 2 else 1
+    assert len(names) == len(gam) == len(wn) == n_rows > 0
+    assert np.all(np.isfinite(gam)) and np.all(gam > 0)
+    assert any("lm_head" in n for n in names) and not any("embed" in n.lower() for n in names)
+    np.testing.assert_allclose(np.sort(np.asarray(gamma_log10(st.gamma))), np.sort(np.log10(gam)), rtol=1e-5)
+    w_expect = []
+    for i, p in zip(info_leaves(info), jax.tree.leaves(model1)):
+        if i.measure:
+            a = np.asarray(p, dtype=np.float64)
+            w_expect += list(np.sqrt((a.reshape(a.shape[0], -1) ** 2).sum(1))) if a.ndim > 2 else [np.linalg.norm(a)]
+    np.testing.assert_allclose(np.sort(wn), np.sort(np.array(w_expect)), rtol=1e-5)
