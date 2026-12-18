@@ -84,6 +84,19 @@ def build_optimizer(args, base):
     return AdamHDanaConfig(**common, **knobs)
 
 
+
+def _stack_rows(rows):
+    """Stack refresh rows into arrays; a key missing from older rows (e.g. gamma before it was logged) is filled with NaN."""
+    out = {}
+    for k in dict.fromkeys(k for d in rows for k in d):
+        vals = [d.get(k) for d in rows]
+        tmpl = next(np.asarray(v) for v in vals if v is not None)
+        vals = [np.asarray(v) if v is not None else np.full(tmpl.shape, np.nan) for v in vals]
+        if any(v.shape != tmpl.shape for v in vals):  # ragged (e.g. a different matrix count): keep the latest shape only
+            vals = [v if v.shape == tmpl.shape else np.full(tmpl.shape, np.nan) for v in vals]
+        out[k] = np.stack(vals)
+    return out
+
 class Refresher:
     """Runs the SLQ refresh before a training step when the optimizer state says it is due."""
 
@@ -102,6 +115,17 @@ class Refresher:
         self.treedef = None
         self.diag = []
         self.diag_path = os.path.join(args.out_root, args.run_id_resolved, "slq_diag.npz")
+        if os.path.exists(self.diag_path):  # a resumed run keeps the refreshes it already logged
+            try:
+                z = np.load(self.diag_path)
+                keys = [k for k in z.files if k not in ("gamma_names", "peak_lr")]
+                self.diag = [{k: z[k][i] for k in keys} for i in range(len(z["t"]))]
+                if "gamma_names" in z.files:
+                    self._g_names = [str(x) for x in z["gamma_names"]]
+                logger.info("loaded %d earlier SLQ refreshes from %s", len(self.diag), self.diag_path)
+            except Exception as e:
+                logger.warning("could not read %s (%r); it will be overwritten", self.diag_path, e)
+                self.diag = []
 
     def active(self):
         return getattr(self.opt, "ratio_mode", None) == "measured"
@@ -153,10 +177,10 @@ class Refresher:
                 np.full(len(getattr(self, "_g_names", [])), np.nan)
         self._g_names = g_names
         if jax.process_index() == 0:
+            self.diag = [d for d in self.diag if int(d["t"]) < t]  # a refresh repeated after a resume replaces the old row
             self.diag.append(dict(row, nodes=res["nodes"], w=res["w_count"], gamma=g_val, wnorm=g_wn))
             os.makedirs(os.path.dirname(self.diag_path), exist_ok=True)
-            np.savez(self.diag_path, gamma_names=np.array(g_names), peak_lr=np.float64(self.opt.lr),
-                     **{k: np.array([d[k] for d in self.diag]) for k in self.diag[0]})
+            np.savez(self.diag_path, gamma_names=np.array(g_names), peak_lr=np.float64(self.opt.lr), **_stack_rows(self.diag))
         return dataclasses.replace(state, opt_state=replace_long_state(state.opt_state, new_long))
 
 
