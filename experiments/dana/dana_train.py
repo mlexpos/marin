@@ -144,8 +144,14 @@ class Refresher:
                     row["ratio"], res["m_used"], res["gap"], res["corr"], res["accepted"], res["precision"],
                     res["seconds"], nxt)
         # per-matrix gamma = eta_peak ||W||/||u|| used by this refresh's operator, and ||W|| (so ||u|| = eta_peak ||W||/gamma)
-        g_names, g_val, g_wn = gamma_table(label_params(self.vanilla(state.model), self.family), self.vanilla(state.model),
-                                           long.gamma)
+        try:
+            g_names, g_val, g_wn = gamma_table(label_params(self.vanilla(state.model), self.family),
+                                               self.vanilla(state.model), long.gamma)
+        except Exception as e:  # diagnostics must never stop a run
+            logger.warning("gamma_table failed at t=%d: %r", t, e)
+            g_names, g_val, g_wn = getattr(self, "_g_names", []), np.full(len(getattr(self, "_g_names", [])), np.nan), \
+                np.full(len(getattr(self, "_g_names", [])), np.nan)
+        self._g_names = g_names
         if jax.process_index() == 0:
             self.diag.append(dict(row, nodes=res["nodes"], w=res["w_count"], gamma=g_val, wnorm=g_wn))
             os.makedirs(os.path.dirname(self.diag_path), exist_ok=True)
