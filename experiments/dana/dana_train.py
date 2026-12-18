@@ -168,6 +168,7 @@ def main():
     p.add_argument("--manifest", required=True)
     p.add_argument("--cache-root", required=True)
     p.add_argument("--out-root", required=True)
+    p.add_argument("--ckpt-root", default=None, help="checkpoint root (default: out-root)")
     p.add_argument("--steps", type=int, default=None, help="override num_train_steps (smoke only; changes the schedule)")
     p.add_argument("--per-device", type=int, default=None)
     p.add_argument("--steps-per-eval", type=int, default=1000)

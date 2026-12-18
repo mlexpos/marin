@@ -25,8 +25,9 @@ CODE=${CODE:-$DELPHI/marin-longmom}
 ATTN=${ATTN:-nvte}
 MANIFEST=${MANIFEST:-$DELPHI_DATA/manifest.json}
 OUT=$DELPHI/runs/hid512
+CK=${CKPT_ROOT:-$HOME/scratch/delphi/ckpt/hid512}   # checkpoints live on scratch; logs, slq_diag, FINISHED and eval_metrics stay in OUT
 export HF_HUB_OFFLINE=1 WANDB_MODE=offline WANDB_DIR=$DELPHI/wandb XLA_PYTHON_CLIENT_MEM_FRACTION=0.45
-mkdir -p $WANDB_DIR $OUT
+mkdir -p $WANDB_DIR $OUT $CK
 # The longmom worktree shadows the editable installs of the main clone.
 export PYTHONPATH=$(ls -d $CODE/lib/*/src | tr "\n" ":")${PYTHONPATH:-}
 if [ "$ATTN" = nvte ]; then
@@ -54,28 +55,30 @@ run() {  # NAME ARGS...: skip if finished, else start or resume
   local n=$1; shift
   [ -f $OUT/$n/FINISHED ] && { echo "$n already finished"; return 0; }
   env $NOSLURM $UV_PROJECT_ENVIRONMENT/bin/python $SCRIPT $ARMARGS --slug hid512 --run-id $n \
-    --manifest $MANIFEST --cache-root $DELPHI_DATA/cache --out-root $OUT --attn-backend $ATTN \
+    --manifest $MANIFEST --cache-root $DELPHI_DATA/cache --out-root $OUT --ckpt-root $CK --attn-backend $ATTN \
     --wandb-mode offline --wandb-project delphi-test --wandb-group hid512-wsd-frozen \
     --batch-size $B --lr $LR --adam-lr $ALR --epsilon $EPS --beta2 0.9999 \
-    --warmup-steps $U --steps-per-eval $U --ckpt-minutes 20 "$@" > $OUT/$n.log 2>&1 \
-    && touch $OUT/$n/FINISHED
-  echo "$n exit $? at $(date +%H:%M)"
+    --warmup-steps $U --steps-per-eval $U --ckpt-minutes 20 "$@" > $OUT/$n.log 2>&1
+  local rc=$?
+  mkdir -p $OUT/$n; cp -f $CK/$n/checkpoints/eval_metrics.jsonl $OUT/$n/ 2>/dev/null
+  [ $rc = 0 ] && touch $OUT/$n/FINISHED
+  echo "$n exit $rc at $(date +%H:%M)"
 }
 if [ "${SMOKE:-0}" = 1 ]; then  # attention check, a 120-step trunk with a checkpoint at 40, and a branch from it to 100
   [ "$ATTN" = nvte ] && env $NOSLURM $UV_PROJECT_ENVIRONMENT/bin/python experiments/dana/check_attention_dp.py 2>&1 | grep -vE "^[WI][0-9]" | tail -3
   SM=smoke-$T-${SLURM_JOB_ID:-0}
   run $SM --steps 120 --steps-per-eval 120 --ckpt-minutes 1000 --tags smoke --warmup-steps 10 --decay-steps 24 --keep-every 40 --keep-until 41
-  run $SM-br --steps 100 --steps-per-eval 100 --ckpt-minutes 1000 --tags smoke --warmup-steps 10 --decay-steps 20 --initialize-from $OUT/$SM/checkpoints/step-40
+  run $SM-br --steps 100 --steps-per-eval 100 --ckpt-minutes 1000 --tags smoke --warmup-steps 10 --decay-steps 20 --initialize-from $CK/$SM/checkpoints/step-40
   for f in $SM $SM-br; do echo "== $f"; grep -E "rate:|macro_loss|SLQ refresh|Initializing from|Resuming|Traceback|Error" $OUT/$f.log | grep -vE "Progress on:eval" | sed -E "s/^I[0-9]+ [0-9:]+ [0-9]+ //" | cut -c1-170 | tail -9; done
   exit 0
 fi
 run $T-5B --steps $((50 * U)) --decay-steps $((10 * U)) --keep-every $((4 * U)) --keep-until $((20 * U + 1)) --tags wsd trunk T=5B B=$B &
 TP=$!
 branch() {  # START STEPS DECAY NAME
-  until [ -f $OUT/$T-5B/checkpoints/step-$1/metadata.json ]; do
+  until [ -f $CK/$T-5B/checkpoints/step-$1/metadata.json ]; do
     kill -0 $TP 2>/dev/null || { echo "trunk ended before step $1"; return; }; sleep 60; done
   sleep 30
-  run $T-$4 --steps $2 --decay-steps $3 --initialize-from $OUT/$T-5B/checkpoints/step-$1 --tags wsd branch T=$4 B=$B
+  run $T-$4 --steps $2 --decay-steps $3 --initialize-from $CK/$T-5B/checkpoints/step-$1 --tags wsd branch T=$4 B=$B
 }
 branch $((8 * U)) $((10 * U)) $((2 * U)) 1B &
 branch $((20 * U)) $((25 * U)) $((5 * U)) 2p5B &

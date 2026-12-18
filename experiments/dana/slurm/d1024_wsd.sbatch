@@ -25,8 +25,9 @@ CODE=${CODE:-$DELPHI/marin-longmom}
 ATTN=${ATTN:-nvte}
 MANIFEST=${MANIFEST:-$DELPHI_DATA/manifest.json}
 OUT=$DELPHI/runs/d1024
+CK=${CKPT_ROOT:-$HOME/scratch/delphi/ckpt/d1024}   # checkpoints live on scratch; logs, slq_diag, FINISHED and eval_metrics stay in OUT
 export HF_HUB_OFFLINE=1 WANDB_MODE=offline WANDB_DIR=$DELPHI/wandb XLA_PYTHON_CLIENT_MEM_FRACTION=0.45
-mkdir -p $WANDB_DIR $OUT
+mkdir -p $WANDB_DIR $OUT $CK
 export PYTHONPATH=$(ls -d $CODE/lib/*/src | tr "\n" ":")${PYTHONPATH:-}
 if [ "$ATTN" = nvte ]; then
   _S=$UV_PROJECT_ENVIRONMENT/lib/python3.12/site-packages
@@ -51,19 +52,21 @@ run() {  # NAME ARGS...: skip if finished, else start or resume
   local n=$1; shift
   [ -f $OUT/$n/FINISHED ] && { echo "$n already finished"; return 0; }
   env $NOSLURM $UV_PROJECT_ENVIRONMENT/bin/python $SCRIPT $ARMARGS --slug d1024 --run-id $n \
-    --manifest $MANIFEST --cache-root $DELPHI_DATA/cache --out-root $OUT --attn-backend $ATTN \
+    --manifest $MANIFEST --cache-root $DELPHI_DATA/cache --out-root $OUT --ckpt-root $CK --attn-backend $ATTN \
     --wandb-mode offline --wandb-project delphi-test --wandb-group d1024-wsd \
     --batch-size $B --lr $LR --adam-lr $ALR --epsilon $EPS --beta2 0.9999 \
-    --steps-per-eval 1000 --ckpt-minutes 20 "$@" > $OUT/$n.log 2>&1 \
-    && touch $OUT/$n/FINISHED
-  echo "$n exit $? at $(date +%H:%M)"
+    --steps-per-eval 1000 --ckpt-minutes 20 "$@" > $OUT/$n.log 2>&1
+  local rc=$?
+  mkdir -p $OUT/$n; cp -f $CK/$n/checkpoints/eval_metrics.jsonl $OUT/$n/ 2>/dev/null
+  [ $rc = 0 ] && touch $OUT/$n/FINISHED
+  echo "$n exit $rc at $(date +%H:%M)"
 }
 branch() {  # TRUNK START STEPS DECAY NAME ARGS...: start a branch from the trunk checkpoint once it exists
   local tr=$1 st=$2 n=$3 dc=$4 nm=$5; shift 5
-  until [ -f $OUT/$tr/checkpoints/step-$st/metadata.json ]; do
+  until [ -f $CK/$tr/checkpoints/step-$st/metadata.json ]; do
     kill -0 $TP 2>/dev/null || { echo "trunk ended before step $st"; return; }; sleep 60; done
   sleep 30
-  run $nm --steps $n --decay-steps $dc --initialize-from $OUT/$tr/checkpoints/step-$st "$@"
+  run $nm --steps $n --decay-steps $dc --initialize-from $CK/$tr/checkpoints/step-$st "$@"
 }
 if [ "${SMOKE:-0}" = 1 ]; then  # attention check; 120-step trunk (checkpoint at 40) with a concurrent branch from it to 100
   [ "$ATTN" = nvte ] && env $NOSLURM $UV_PROJECT_ENVIRONMENT/bin/python experiments/dana/check_attention_dp.py 2>&1 | grep -vE "^[WI][0-9]" | tail -3

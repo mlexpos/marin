@@ -129,7 +129,7 @@ def build_config(args) -> TrainLmConfig:
     spec = MODELS[args.slug]
     # Flags of this script that other entry points (dana_train.py) may not define.
     for k, v in dict(lr=None, adam_lr=None, batch_size=None, epsilon=None, beta2=None, warmup_steps=None, decay_steps=None, keep_every=None, keep_until=None,
-                     initialize_from=None, wandb_group=None, tags=[], no_grad_ckpt=False).items():
+                     initialize_from=None, wandb_group=None, tags=[], no_grad_ckpt=False, ckpt_root=None).items():
         if not hasattr(args, k):
             setattr(args, k, v)
     steps = args.steps or spec.num_train_steps
@@ -230,7 +230,7 @@ def build_config(args) -> TrainLmConfig:
         ),
         profiler=ProfilerConfig(enabled=False, start_step=5, num_steps=25, perfetto_link=False),
         checkpointer=CheckpointerConfig(
-            base_path=os.path.join(out, "checkpoints"),
+            base_path=os.path.join(args.ckpt_root or args.out_root, run_id, "checkpoints"),
             keep=keep,
             save_interval=timedelta(minutes=args.ckpt_minutes),
             append_run_id_to_base_path=False,
@@ -274,6 +274,7 @@ def main():
     p.add_argument("--manifest", required=True)
     p.add_argument("--cache-root", required=True)
     p.add_argument("--out-root", required=True)
+    p.add_argument("--ckpt-root", default=None, help="checkpoint root (default: out-root); eval_metrics.jsonl is written there too")
     p.add_argument("--steps", type=int, default=None, help="override num_train_steps (smoke only; changes the schedule)")
     p.add_argument("--per-device", type=int, default=None, help="per-device microbatch; default = whole batch")
     p.add_argument("--steps-per-eval", type=int, default=1000)
