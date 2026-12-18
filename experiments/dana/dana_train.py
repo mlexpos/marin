@@ -56,7 +56,7 @@ def build_optimizer(args, base):
     """base: Delphi's AdamHConfig for this size (lr, adam_lr, beta2, eps, schedule)."""
     spec = delphi.MODELS[args.slug]
     steps = args.steps or spec.num_train_steps
-    B, L = spec.batch_size, delphi.SEQUENCE_LENGTH
+    B, L = args.batch_size or spec.batch_size, delphi.SEQUENCE_LENGTH
     sched = dict(lr_schedule=base.lr_schedule, warmup=base.warmup, decay=base.decay, min_lr_ratio=base.min_lr_ratio,
                  rewarmup=base.rewarmup)
     adam_lr = args.adam_lr if args.adam_lr is not None else base.adam_lr
@@ -177,6 +177,18 @@ def main():
     p.add_argument("--wandb-project", default="delphi_dev")
     p.add_argument("--wandb-mode", default="offline")
     p.add_argument("--attn-backend", choices=("jax_flash", "nvte"), default="nvte")
+    # run shape, schedule, checkpoints and WSD branches (as in delphi_train)
+    p.add_argument("--batch-size", type=int, default=None, help="sequences per step; default = the spec's")
+    p.add_argument("--epsilon", type=float, default=None)
+    p.add_argument("--beta2", type=float, default=None)
+    p.add_argument("--warmup-steps", type=int, default=None)
+    p.add_argument("--decay-steps", type=int, default=None)
+    p.add_argument("--keep-every", type=int, default=None, help="permanent checkpoint every N steps")
+    p.add_argument("--keep-until", type=int, default=None)
+    p.add_argument("--initialize-from", default=None, help="trainer checkpoint to branch from (WSD decay branch)")
+    p.add_argument("--wandb-group", default=None)
+    p.add_argument("--tags", nargs="*", default=[])
+    p.add_argument("--no-grad-ckpt", action="store_true")
     # optimizer
     p.add_argument("--lr", type=float, default=None, help="peak rate (default: Delphi's AdamH rate; MuonH 0.0025 sqrt(B/8))")
     p.add_argument("--adam-lr", type=float, default=None)
