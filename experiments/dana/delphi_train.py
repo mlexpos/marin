@@ -126,7 +126,7 @@ def data_config(manifest: dict, cache_root: str) -> LmDataConfig:
 def build_config(args) -> TrainLmConfig:
     spec = MODELS[args.slug]
     # Flags of this script that other entry points (dana_train.py) may not define.
-    for k, v in dict(lr=None, adam_lr=None, warmup_steps=None, decay_steps=None, keep_every=None, keep_until=None,
+    for k, v in dict(lr=None, adam_lr=None, batch_size=None, epsilon=None, beta2=None, warmup_steps=None, decay_steps=None, keep_every=None, keep_until=None,
                      initialize_from=None, wandb_group=None, tags=[], no_grad_ckpt=False).items():
         if not hasattr(args, k):
             setattr(args, k, v)
@@ -171,8 +171,8 @@ def build_config(args) -> TrainLmConfig:
         learning_rate=lr,
         adam_lr=adam_lr,
         beta1=0.9,
-        beta2=spec.beta2,
-        epsilon=spec.epsilon,
+        beta2=args.beta2 if args.beta2 is not None else spec.beta2,
+        epsilon=args.epsilon if args.epsilon is not None else spec.epsilon,
         max_grad_norm=0.1,
         weight_decay=0.1,
         lr_schedule="linear",
@@ -198,7 +198,7 @@ def build_config(args) -> TrainLmConfig:
             save_code=False,
         ),
         mp=jmp.get_policy("p=f32,c=bf16,o=bf16"),
-        train_batch_size=spec.batch_size,
+        train_batch_size=args.batch_size or spec.batch_size,
         per_device_parallelism=per_device,
         per_device_eval_parallelism=per_device,
         num_train_steps=steps,
@@ -282,6 +282,9 @@ def main():
     p.add_argument("--wandb-mode", default="offline")
     p.add_argument("--attn-backend", choices=("jax_flash", "nvte"), default="nvte")
     p.add_argument("--lr", type=float, default=None, help="hyperball (matrix) lr; default = the spec's")
+    p.add_argument("--batch-size", type=int, default=None, help="sequences per step; default = the spec's")
+    p.add_argument("--epsilon", type=float, default=None, help="Adam epsilon; default = the spec's")
+    p.add_argument("--beta2", type=float, default=None, help="Adam beta2; default = the spec's")
     p.add_argument("--adam-lr", type=float, default=None, help="Adam lr for embeddings/norms; default = the spec's")
     p.add_argument("--warmup-steps", type=int, default=None, help="absolute warmup steps (default 10%% of steps)")
     p.add_argument("--decay-steps", type=int, default=None, help="absolute linear-decay steps (default 20%% of steps)")
