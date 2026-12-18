@@ -12,7 +12,7 @@ ACCT=${ACCT:-rrg-epaq_gpu}
 O=/project/rrg-epaq/shared/delphi_env/runs/nc/$MODEL; mkdir -p $O
 case $MODEL in
   d512) TIME=5:00:00;  KMAX=2; SS="0.25 0.5 1" ;;
-  d768) TIME=10:00:00; KMAX=2; SS="0.25 0.5 1" ;;
+  d768) TIME=14:00:00; KMAX=2; SS="0.25 0.5 1" ;;
   d896) TIME=16:00:00; KMAX=1; SS="0.25 0.5" ;;
   *) echo "unknown model $MODEL"; exit 1 ;;
 esac
