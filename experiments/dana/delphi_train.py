@@ -129,7 +129,7 @@ def build_config(args) -> TrainLmConfig:
     spec = MODELS[args.slug]
     # Flags of this script that other entry points (dana_train.py) may not define.
     for k, v in dict(lr=None, adam_lr=None, batch_size=None, epsilon=None, beta2=None, warmup_steps=None, decay_steps=None, keep_every=None, keep_until=None,
-                     initialize_from=None, wandb_group=None, tags=[], no_grad_ckpt=False, ckpt_root=None).items():
+                     initialize_from=None, wandb_group=None, tags=[], no_grad_ckpt=False, ckpt_root=None, beta1=0.9, z_loss=1e-7).items():
         if not hasattr(args, k):
             setattr(args, k, v)
     steps = args.steps or spec.num_train_steps
