@@ -167,20 +167,24 @@ class Refresher:
         logger.info("SLQ refresh t=%d: N=%.4g r=%.4g m=%d gap=%.3g aitken=%.3f accepted=%s %s %.1fs (next %d)", t, N_now,
                     row["ratio"], res["m_used"], res["gap"], res["corr"], res["accepted"], res["precision"],
                     res["seconds"], nxt)
-        # per-matrix gamma = eta_peak ||W||/||u|| used by this refresh's operator, and ||W|| (so ||u|| = eta_peak ||W||/gamma)
+        # per-matrix gamma = eta_peak ||W||/||u|| used by this refresh's operator, and ||W|| (so ||u|| = eta_peak ||W||/gamma).
+        # The gamma tree has the training model's structure (not the vanilla-attention twin's). Diagnostics never stop a run.
         try:
-            g_names, g_val, g_wn = gamma_table(label_params(self.vanilla(state.model), self.family),
-                                               self.vanilla(state.model), long.gamma)
-        except Exception as e:  # diagnostics must never stop a run
-            logger.warning("gamma_table failed at t=%d: %r", t, e)
-            g_names, g_val, g_wn = getattr(self, "_g_names", []), np.full(len(getattr(self, "_g_names", [])), np.nan), \
-                np.full(len(getattr(self, "_g_names", [])), np.nan)
-        self._g_names = g_names
-        if jax.process_index() == 0:
-            self.diag = [d for d in self.diag if int(d["t"]) < t]  # a refresh repeated after a resume replaces the old row
-            self.diag.append(dict(row, nodes=res["nodes"], w=res["w_count"], gamma=g_val, wnorm=g_wn))
-            os.makedirs(os.path.dirname(self.diag_path), exist_ok=True)
-            np.savez(self.diag_path, gamma_names=np.array(g_names), peak_lr=np.float64(self.opt.lr), **_stack_rows(self.diag))
+            n_prev = len(getattr(self, "_g_names", []))
+            try:
+                g_names, g_val, g_wn = gamma_table(label_params(state.model, self.family), state.model, long.gamma)
+            except Exception as e:
+                logger.warning("gamma_table failed at t=%d: %r", t, e)
+                g_names, g_val, g_wn = getattr(self, "_g_names", []), np.full(n_prev, np.nan), np.full(n_prev, np.nan)
+            self._g_names = g_names
+            if jax.process_index() == 0:
+                self.diag = [d for d in self.diag if int(d["t"]) < t]  # a refresh repeated after a resume replaces the old row
+                self.diag.append(dict(row, nodes=res["nodes"], w=res["w_count"], gamma=g_val, wnorm=g_wn))
+                os.makedirs(os.path.dirname(self.diag_path), exist_ok=True)
+                np.savez(self.diag_path, gamma_names=np.array(g_names),
+                         peak_lr=np.float64(getattr(self.opt, "learning_rate", np.nan)), **_stack_rows(self.diag))
+        except Exception as e:
+            logger.warning("writing %s failed at t=%d: %r", self.diag_path, t, e)
         return dataclasses.replace(state, opt_state=replace_long_state(state.opt_state, new_long))
 
 
