@@ -141,36 +141,40 @@ def test_hyperball_long_term_formula():
     np.testing.assert_allclose(np.asarray(jax.tree.leaves(upd)[k]), expect, rtol=2e-4, atol=1e-7)
 
 
-def test_raw_gradient_base():
-    """base_beta1 = 0: long-term hb_adam leaves use u = g/(sqrt(vhat)+eps); embeddings keep beta1 = 0.9."""
+def test_adana_base():
+    """base = "adana": long-term hb_adam leaves step along g/(sqrt v + eps) + A m/(sqrt v + eps) (ADana's v for both),
+    carry no AdamH buffers; embeddings are unchanged."""
     model = _tiny_model()
     kw = dict(ratio_mode="hand", tstar=100.0, beta2=0.98, max_grad_norm=None, learning_rate=0.01, adam_lr=1e-3,
               warmup=0.0, decay=0.0, lr_schedule="constant", min_lr_ratio=1.0)
+    g1, g2 = _grads(model, jax.random.PRNGKey(7)), _grads(model, jax.random.PRNGKey(8))
     outs = {}
-    for b in (None, 0.0):
-        opt = AdamHDanaConfig(base_beta1=b, **kw).build(num_train_steps=10)
+    for base in ("adamh", "adana"):
+        opt = AdamHDanaConfig(base=base, **kw).build(num_train_steps=10)
         state = opt.init(model)
-        g1, g2 = _grads(model, jax.random.PRNGKey(7)), _grads(model, jax.random.PRNGKey(8))
         _, state = opt.update(g1, state, model)
         upd, _ = opt.update(g2, state, model)
-        outs[b] = upd
+        outs[base] = (upd, state)
     info = info_leaves(label_params(model, "adamh"))
     k = next(j for j, i in enumerate(info) if i.role == "hb_adam" and "lm_head" in i.path)
     e = next(j for j, i in enumerate(info) if i.role == "adam")
     W = np.asarray(jax.tree.leaves(model)[k], np.float64)
     G1, G2 = (np.asarray(jax.tree.leaves(x)[k], np.float64) for x in (g1, g2))
-    nu = (0.02 * 0.98 * G1**2 + 0.02 * G2**2) / (1 - 0.98**2)
-    u = G2 / (np.sqrt(nu) + 1e-8)
     D1, D2 = 8.0 / 9.0, 8.0 / 10.0
     m = (1 - D2) * D1 * G1 + D2 * G2
     v = (1 - D2) * D1 * G1**2 + D2 * G2**2
+    u = G2 / (np.sqrt(v) + 1e-8)
     A = min(1.0, (100.0 / 2.0) ** 0.75) / D2
     d = u + A * m / (np.sqrt(v) + 1e-8)
     Wn = W - 0.01 * d * np.linalg.norm(W) / np.linalg.norm(u)
     expect = Wn / np.linalg.norm(Wn) * np.linalg.norm(W) - W
-    np.testing.assert_allclose(np.asarray(jax.tree.leaves(outs[0.0])[k]), expect, rtol=2e-4, atol=1e-7)
-    assert not np.allclose(np.asarray(jax.tree.leaves(outs[None])[k]), expect, rtol=2e-4, atol=1e-7)
-    np.testing.assert_array_equal(np.asarray(jax.tree.leaves(outs[0.0])[e]), np.asarray(jax.tree.leaves(outs[None])[e]))
+    got = lambda b, j: np.asarray(jax.tree.leaves(outs[b][0])[j])
+    np.testing.assert_allclose(got("adana", k), expect, rtol=2e-4, atol=1e-7)
+    assert not np.allclose(got("adamh", k), expect, rtol=2e-4, atol=1e-7)
+    np.testing.assert_array_equal(got("adana", e), got("adamh", e))
+    n_adamh = sum(x.size for x in jax.tree.leaves(outs["adamh"][1]))
+    n_adana = sum(x.size for x in jax.tree.leaves(outs["adana"][1]))
+    assert n_adana < n_adamh  # no AdamH mu, nu on the long-term leaves
 
 
 def test_measured_ratio_reads_quadrature():

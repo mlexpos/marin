@@ -80,9 +80,9 @@ def build_optimizer(args, base):
         m_max=args.slq_m,
     )
     if muon:
-        assert args.base_beta1 is None, "--base-beta1 applies to the Adam class only"
+        assert args.base == "adamh", "--base applies to the Adam class only"
         return MuonHDanaConfig(**common, **knobs)
-    return AdamHDanaConfig(**common, **knobs, base_beta1=args.base_beta1)
+    return AdamHDanaConfig(**common, **knobs, base=args.base)
 
 
 
@@ -236,8 +236,8 @@ def main():
     p.add_argument("--s", type=float, default=0.125, help="measured arms: budget fraction s")
     p.add_argument("--tstar", type=float, default=1.0, help="hand arms: t* in steps")
     p.add_argument("--kappa", type=float, default=0.75)
-    p.add_argument("--base-beta1", type=float, default=None,
-                   help="Adam-class long-term matrices: base momentum (default beta1; 0 = raw-gradient base, adana-P0)")
+    p.add_argument("--base", choices=("adamh", "adana"), default="adamh",
+                   help="Adam-class long-term matrices: base direction; adana = g/(sqrt v + eps) with ADana's v")
     p.add_argument("--slq-batch", type=int, default=32, help="SLQ sequences, total over all devices")
     # class defaults as in the PyTorch study (q_study.sh): Adam arms m 128 in fp32; muon arms m 512 in TF32 with the
     # fp32 floor at 2

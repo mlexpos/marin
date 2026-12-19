@@ -262,9 +262,10 @@ class LongMomentumSpec:
     beta1: float = 0.9
     beta2: float = 0.95
     epsilon: float = 1e-8
-    # hb_adam leaves that carry the long term: momentum of the base direction u (None = beta1; 0 = raw gradient,
-    # u = g/(sqrt(vhat)+eps), the hyperball form of Euclidean ADana's g + A m). Embeddings/norms keep beta1.
-    base_beta1: Optional[float] = None
+    # hb_adam leaves that carry the long term: base direction u. "adamh": u = mhat/(sqrt(vhat)+eps) (AdamH's moments);
+    # "adana": u = g/(sqrt(v)+adana_eps) with ADana's v, the hyperball form of Euclidean ADana's (g + A m)/(sqrt v + eps):
+    # one second moment for both terms, the same one the SLQ operator uses; no AdamH buffers on those leaves.
+    base: str = "adamh"
     momentum: float = 0.95
     nesterov: bool = True
     ns_steps: int = 5
@@ -319,11 +320,15 @@ def long_momentum(spec: LongMomentumSpec, learning_rate, adam_lr) -> optax.Gradi
         def zeros(p):
             return jax.tree.map(jnp.zeros_like, p)
 
+        def adana_base(i):
+            return i.role == "hb_adam" and i.long and spec.base == "adana"
+
         def mu0(i, p):
-            return zeros(p) if i.role in ("adam", "hb_adam", "hb_muon", "eu_msign", "eu_adamw") else None
+            ok = i.role in ("adam", "hb_adam", "hb_muon", "eu_msign", "eu_adamw") and not adana_base(i)
+            return zeros(p) if ok else None
 
         def nu0(i, p):
-            return zeros(p) if i.role in ("adam", "hb_adam", "eu_adamw") else None
+            return zeros(p) if i.role in ("adam", "hb_adam", "eu_adamw") and not adana_base(i) else None
 
         def mv0(i, p):
             return jax.tree.map(lambda a: jnp.zeros_like(a, dtype=jnp.float32), p) if i.measure else None
@@ -434,11 +439,16 @@ def long_momentum(spec: LongMomentumSpec, learning_rate, adam_lr) -> optax.Gradi
                 upd = u * (-adam_lr)
                 return _like(p, upd), _like(mu, mua), _like(nu, nua), out_m, out_v, out_gam
 
+            if i.role == "hb_adam" and i.long and spec.base == "adana":
+                u = (ga.astype(jnp.float32) * inv).astype(ga.dtype)
+                upd = hyperball_update(pa, u, u + Al * mprime.astype(u.dtype), lr)
+                out_gam = (spec.peak_lr * _matrix_norm(pa) / jnp.maximum(_matrix_norm(u), _NORM_FLOOR)).astype(jnp.float32)
+                return _like(p, upd), mu, nu, out_m, out_v, out_gam
+
             if i.role == "hb_adam":
-                b1 = spec.base_beta1 if (i.long and spec.base_beta1 is not None) else spec.beta1
-                mua = otu.tree_update_moment(ga, _raw(mu), b1, 1)
+                mua = otu.tree_update_moment(ga, _raw(mu), spec.beta1, 1)
                 nua = otu.tree_update_moment_per_elem_norm(ga, _raw(nu), spec.beta2, 2)
-                mh = otu.tree_bias_correction(mua, b1, count_inc)
+                mh = otu.tree_bias_correction(mua, spec.beta1, count_inc)
                 nh = otu.tree_bias_correction(nua, spec.beta2, count_inc)
                 u = mh / (jnp.sqrt(nh) + spec.epsilon)
                 if i.long:
@@ -584,11 +594,11 @@ class AdamHDanaConfig(_LongMomentumConfigBase):
     epsilon: float = 1e-8
     max_grad_norm: Optional[float] = 1.0
     adam_lr: float = 6e-4
-    base_beta1: Optional[float] = None  # long-term matrices' base momentum; 0 = raw-gradient base (adana-P0)
+    base: str = "adamh"  # long-term matrices' base direction: "adamh" (r = 0 is AdamH) or "adana" (g/(sqrt v + eps))
 
     def spec(self) -> LongMomentumSpec:
         return LongMomentumSpec(family="adamh", beta1=self.beta1, beta2=self.beta2, epsilon=self.epsilon,
-                                base_beta1=self.base_beta1,
+                                base=self.base,
                                 max_grad_norm=self.max_grad_norm, clip_mode="per_group", **self._spec_kwargs())
 
     def build(self, num_train_steps):
