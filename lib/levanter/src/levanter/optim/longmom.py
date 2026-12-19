@@ -262,6 +262,9 @@ class LongMomentumSpec:
     beta1: float = 0.9
     beta2: float = 0.95
     epsilon: float = 1e-8
+    # hb_adam leaves that carry the long term: momentum of the base direction u (None = beta1; 0 = raw gradient,
+    # u = g/(sqrt(vhat)+eps), the hyperball form of Euclidean ADana's g + A m). Embeddings/norms keep beta1.
+    base_beta1: Optional[float] = None
     momentum: float = 0.95
     nesterov: bool = True
     ns_steps: int = 5
@@ -432,9 +435,10 @@ def long_momentum(spec: LongMomentumSpec, learning_rate, adam_lr) -> optax.Gradi
                 return _like(p, upd), _like(mu, mua), _like(nu, nua), out_m, out_v, out_gam
 
             if i.role == "hb_adam":
-                mua = otu.tree_update_moment(ga, _raw(mu), spec.beta1, 1)
+                b1 = spec.base_beta1 if (i.long and spec.base_beta1 is not None) else spec.beta1
+                mua = otu.tree_update_moment(ga, _raw(mu), b1, 1)
                 nua = otu.tree_update_moment_per_elem_norm(ga, _raw(nu), spec.beta2, 2)
-                mh = otu.tree_bias_correction(mua, spec.beta1, count_inc)
+                mh = otu.tree_bias_correction(mua, b1, count_inc)
                 nh = otu.tree_bias_correction(nua, spec.beta2, count_inc)
                 u = mh / (jnp.sqrt(nh) + spec.epsilon)
                 if i.long:
@@ -580,9 +584,11 @@ class AdamHDanaConfig(_LongMomentumConfigBase):
     epsilon: float = 1e-8
     max_grad_norm: Optional[float] = 1.0
     adam_lr: float = 6e-4
+    base_beta1: Optional[float] = None  # long-term matrices' base momentum; 0 = raw-gradient base (adana-P0)
 
     def spec(self) -> LongMomentumSpec:
         return LongMomentumSpec(family="adamh", beta1=self.beta1, beta2=self.beta2, epsilon=self.epsilon,
+                                base_beta1=self.base_beta1,
                                 max_grad_norm=self.max_grad_norm, clip_mode="per_group", **self._spec_kwargs())
 
     def build(self, num_train_steps):
