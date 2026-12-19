@@ -213,16 +213,18 @@ def _matrix_norm(x):
     return jnp.sqrt(jnp.sum(jnp.square(x), axis=tuple(range(1, x.ndim)), keepdims=True))
 
 
-def hyperball_update(param, u, d, learning_rate):
+def hyperball_update(param, u, d, learning_rate, unorm=None):
     """norm_preserving_update with a separate direction d and normalizer u: W - lr ||W|| d / ||u||, rescaled to ||W||.
-    With d is u this performs exactly the operations of util.norm_preserving_update."""
+    With d is u this performs exactly the operations of util.norm_preserving_update. unorm, if given, replaces ||u||
+    (shape of _matrix_norm(u))."""
     if param.ndim == 2:
         param_norm = jnp.linalg.norm(param)
-        new_param = param - learning_rate * d * param_norm / jnp.maximum(jnp.linalg.norm(u), _NORM_FLOOR)
+        un = jnp.linalg.norm(u) if unorm is None else unorm.astype(param.dtype)
+        new_param = param - learning_rate * d * param_norm / jnp.maximum(un, _NORM_FLOOR)
         return new_param / jnp.linalg.norm(new_param) * param_norm - param
     axes = tuple(range(1, param.ndim))
     param_norm = jnp.sqrt(jnp.sum(jnp.square(param), axis=axes, keepdims=True))
-    update_norm = jnp.sqrt(jnp.sum(jnp.square(u), axis=axes, keepdims=True))
+    update_norm = jnp.sqrt(jnp.sum(jnp.square(u), axis=axes, keepdims=True)) if unorm is None else unorm.astype(param.dtype)
     new_param = param - learning_rate * d * param_norm / jnp.maximum(update_norm, _NORM_FLOOR)
     new_param_norm = jnp.sqrt(jnp.sum(jnp.square(new_param), axis=axes, keepdims=True))
     return new_param / jnp.maximum(new_param_norm, _NORM_FLOOR) * param_norm - param
@@ -265,6 +267,8 @@ class LongMomentumSpec:
     # hb_adam leaves that carry the long term: base direction u. "adamh": u = mhat/(sqrt(vhat)+eps) (AdamH's moments);
     # "adana": u = g/(sqrt(v)+adana_eps) with ADana's v, the hyperball form of Euclidean ADana's (g + A m)/(sqrt v + eps):
     # one second moment for both terms, the same one the SLQ operator uses; no AdamH buffers on those leaves.
+    # The "adana" base also normalizes by nbar_t = (1 - Delta_t) nbar_{t-1} + Delta_t ||u_t|| (nbar_1 = ||u_1||) instead of
+    # the current ||u_t||; nbar is carried in gamma = peak_lr ||W|| / nbar (||W|| is fixed on the hyperball).
     base: str = "adamh"
     momentum: float = 0.95
     nesterov: bool = True
@@ -441,8 +445,12 @@ def long_momentum(spec: LongMomentumSpec, learning_rate, adam_lr) -> optax.Gradi
 
             if i.role == "hb_adam" and i.long and spec.base == "adana":
                 u = (ga.astype(jnp.float32) * inv).astype(ga.dtype)
-                upd = hyperball_update(pa, u, u + Al * mprime.astype(u.dtype), lr)
-                out_gam = (spec.peak_lr * _matrix_norm(pa) / jnp.maximum(_matrix_norm(u), _NORM_FLOOR)).astype(jnp.float32)
+                un = _matrix_norm(u).astype(jnp.float32)
+                wn = _matrix_norm(pa).astype(jnp.float32)
+                nprev = spec.peak_lr * wn / jnp.maximum(gam.astype(jnp.float32), 1e-30)
+                nbar = jnp.where(t <= 1.0, un, (1 - D) * nprev + D * un)
+                upd = hyperball_update(pa, u, u + Al * mprime.astype(u.dtype), lr, unorm=nbar)
+                out_gam = (spec.peak_lr * wn / jnp.maximum(nbar, _NORM_FLOOR)).astype(jnp.float32)
                 return _like(p, upd), mu, nu, out_m, out_v, out_gam
 
             if i.role == "hb_adam":

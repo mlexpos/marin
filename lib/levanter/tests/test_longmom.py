@@ -143,7 +143,7 @@ def test_hyperball_long_term_formula():
 
 def test_adana_base():
     """base = "adana": long-term hb_adam leaves step along g/(sqrt v + eps) + A m/(sqrt v + eps) (ADana's v for both),
-    carry no AdamH buffers; embeddings are unchanged."""
+    normalized by nbar = (1 - D) ||u_1|| + D ||u_2||, carry no AdamH buffers; embeddings are unchanged."""
     model = _tiny_model()
     kw = dict(ratio_mode="hand", tstar=100.0, beta2=0.98, max_grad_norm=None, learning_rate=0.01, adam_lr=1e-3,
               warmup=0.0, decay=0.0, lr_schedule="constant", min_lr_ratio=1.0)
@@ -164,9 +164,11 @@ def test_adana_base():
     m = (1 - D2) * D1 * G1 + D2 * G2
     v = (1 - D2) * D1 * G1**2 + D2 * G2**2
     u = G2 / (np.sqrt(v) + 1e-8)
+    u1 = G1 / (np.sqrt(D1 * G1**2) + 1e-8)
+    nbar = (1 - D2) * np.linalg.norm(u1) + D2 * np.linalg.norm(u)
     A = min(1.0, (100.0 / 2.0) ** 0.75) / D2
     d = u + A * m / (np.sqrt(v) + 1e-8)
-    Wn = W - 0.01 * d * np.linalg.norm(W) / np.linalg.norm(u)
+    Wn = W - 0.01 * d * np.linalg.norm(W) / nbar
     expect = Wn / np.linalg.norm(Wn) * np.linalg.norm(W) - W
     got = lambda b, j: np.asarray(jax.tree.leaves(outs[b][0])[j])
     np.testing.assert_allclose(got("adana", k), expect, rtol=2e-4, atol=1e-7)
