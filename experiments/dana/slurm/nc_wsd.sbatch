@@ -46,6 +46,7 @@ if [ "$ARM" = adamh ]; then
   SCRIPT=experiments/dana/delphi_train.py; ARMARGS=""; T=rq-nc-$MODEL-fz-m$M-B$B
 else
   SCRIPT=experiments/dana/dana_train.py; ARMARGS="--arm $ARM --s ${S:?set S for long-momentum arms}"; T=rq-nc-$MODEL-$ARM-s$S-m$M-B$B
+  if [ "${BASE:-adamh}" = adana ]; then ARMARGS="$ARMARGS --base adana"; T=rq-nc-$MODEL-${ARM}v-s$S-m$M-B$B; fi
 fi
 cd $CODE
 echo "job ${SLURM_JOB_ID:-} on $(hostname): $(git rev-parse --short HEAD) $T s1=$S1 KMAX=$KMAX lr=$LR adam_lr=$ALR eps=$EPS beta2=$B2 per_device=$PD"
