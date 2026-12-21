@@ -9,6 +9,8 @@
 #   ARM=adana S=0.5 LRMULT=0.5 sbatch nc_wsd.sbatch d768 64
 #   env KMAX (default 2), PERDEV (microbatch; default by model), SMOKE=1 (120-step trunk + branch, no rule budgets).
 # Resubmitting the same setting resumes every unfinished run from its latest checkpoint.
+# Off rorqual (plain bash, one GPU via CUDA_VISIBLE_DEVICES): DELPHI_ENV, CKROOT (checkpoint root), TE_DIR + EXTRA_LD (Transformer
+#   Engine and its CUDA libs), RUNPFX (run-name prefix, default rq), WBMODE (wandb mode, default offline).
 #SBATCH --job-name=nc
 #SBATCH --account=rrg-epaq_gpu
 #SBATCH --nodes=1
@@ -23,13 +25,15 @@ source "${DELPHI_ENV:-$HOME/scratch/delphi/env.sh}"
 CODE=${CODE:-$DELPHI/marin-longmom}
 MANIFEST=${MANIFEST:-$DELPHI_DATA/manifest.json}
 OUT=$DELPHI/runs/nc/$MODEL
-CK=$HOME/scratch/delphi/ckpt/nc/$MODEL   # checkpoints on scratch; logs, slq_diag, FINISHED, eval_metrics in OUT
-export HF_HUB_OFFLINE=1 WANDB_MODE=offline WANDB_DIR=$DELPHI/wandb XLA_PYTHON_CLIENT_MEM_FRACTION=0.45
+CK=${CKROOT:-$HOME/scratch/delphi/ckpt}/nc/$MODEL   # checkpoints on scratch; logs, slq_diag, FINISHED, eval_metrics in OUT
+WBMODE=${WBMODE:-offline}; PFX=${RUNPFX:-rq}
+export HF_HUB_OFFLINE=1 WANDB_MODE=$WBMODE WANDB_DIR=$DELPHI/wandb XLA_PYTHON_CLIENT_MEM_FRACTION=0.45
 mkdir -p $WANDB_DIR $OUT $CK
 export PYTHONPATH=$(ls -d $CODE/lib/*/src | tr "\n" ":")${PYTHONPATH:-}
 _S=$UV_PROJECT_ENVIRONMENT/lib/python3.12/site-packages
-export PYTHONPATH=$DELPHI/te:$PYTHONPATH CUDA_VERSION=13 CUDNN_FRONTEND_CUDART_LIB_NAME=libcudart.so.13
-export LD_LIBRARY_PATH=$_S/nvidia/cudnn/lib:$_S/nvidia/cu13/lib:$_S/nvidia/nccl/lib:$DELPHI/te/transformer_engine/wheel_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+TE=${TE_DIR:-$DELPHI/te}
+export PYTHONPATH=$TE:$PYTHONPATH CUDA_VERSION=13 CUDNN_FRONTEND_CUDART_LIB_NAME=libcudart.so.13
+export LD_LIBRARY_PATH=$_S/nvidia/cudnn/lib:$_S/nvidia/cu13/lib:$_S/nvidia/nccl/lib:$TE/transformer_engine/wheel_lib${EXTRA_LD:+:$EXTRA_LD}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 KMAX=${KMAX:-2}; M=${LRMULT:-1}; ARM=${ARM:-adamh}
 read S1 LR ALR EPS B2 PD < <(python3 -c "
 import math
@@ -43,10 +47,10 @@ pd = {'d512': 48 if B > 64 else B, 'd768': min(B, 32), 'd896': min(B, 16), 'd102
 print(s1, f'{lr:.6g}', f'{alr:.6g}', f'{eps:.6g}', f'{b2:.8g}', pd)")
 PD=${PERDEV:-$PD}
 if [ "$ARM" = adamh ]; then
-  SCRIPT=experiments/dana/delphi_train.py; ARMARGS=""; T=rq-nc-$MODEL-fz-m$M-B$B
+  SCRIPT=experiments/dana/delphi_train.py; ARMARGS=""; T=$PFX-nc-$MODEL-fz-m$M-B$B
 else
-  SCRIPT=experiments/dana/dana_train.py; ARMARGS="--arm $ARM --s ${S:?set S for long-momentum arms}"; T=rq-nc-$MODEL-$ARM-s$S-m$M-B$B
-  if [ "${BASE:-adamh}" = adana ]; then ARMARGS="$ARMARGS --base adana"; T=rq-nc-$MODEL-${ARM}v-s$S-m$M-B$B; fi
+  SCRIPT=experiments/dana/dana_train.py; ARMARGS="--arm $ARM --s ${S:?set S for long-momentum arms}"; T=$PFX-nc-$MODEL-$ARM-s$S-m$M-B$B
+  if [ "${BASE:-adamh}" = adana ]; then ARMARGS="$ARMARGS --base adana"; T=$PFX-nc-$MODEL-${ARM}v-s$S-m$M-B$B; fi
 fi
 cd $CODE
 echo "job ${SLURM_JOB_ID:-} on $(hostname): $(git rev-parse --short HEAD) $T s1=$S1 KMAX=$KMAX lr=$LR adam_lr=$ALR eps=$EPS beta2=$B2 per_device=$PD"
@@ -57,7 +61,7 @@ run() {  # NAME ARGS...: skip if finished, else start or resume
   [ -f $OUT/$n/FINISHED ] && { echo "$n already finished"; return 0; }
   env $NOSLURM $UV_PROJECT_ENVIRONMENT/bin/python $SCRIPT $ARMARGS --slug $MODEL --run-id $n \
     --manifest $MANIFEST --cache-root $DELPHI_DATA/cache --out-root $OUT --ckpt-root $CK --attn-backend nvte \
-    --wandb-mode offline --wandb-project delphi-test --wandb-group nc-$MODEL \
+    --wandb-mode $WBMODE --wandb-project delphi-test --wandb-group nc-$MODEL \
     --batch-size $B --lr $LR --adam-lr $ALR --epsilon $EPS --beta2 $B2 --per-device $PD \
     --warmup-steps $((S1 / 20)) --steps-per-eval $((S1 / 10)) --ckpt-minutes 20 "$@" > $OUT/$n.log 2>&1
   local rc=$?
