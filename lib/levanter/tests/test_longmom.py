@@ -179,6 +179,39 @@ def test_adana_base():
     assert n_adana < n_adamh  # no AdamH mu, nu on the long-term leaves
 
 
+def test_adana_proj_base():
+    """base = "adana_proj": long-term hb_adam leaves take the Euclidean ADana step at the global rate, then are rescaled
+    to ||W||: W <- P(W - lr (g + A m)/(sqrt v + eps)); gamma = peak_lr; embeddings as in base adamh."""
+    model = _tiny_model()
+    kw = dict(ratio_mode="hand", tstar=100.0, beta2=0.98, max_grad_norm=None, learning_rate=3e-4, adam_lr=1e-3,
+              warmup=0.0, decay=0.0, lr_schedule="constant", min_lr_ratio=1.0)
+    g1, g2 = _grads(model, jax.random.PRNGKey(7)), _grads(model, jax.random.PRNGKey(8))
+    outs = {}
+    for base in ("adamh", "adana_proj"):
+        opt = AdamHDanaConfig(base=base, **kw).build(num_train_steps=10)
+        state = opt.init(model)
+        _, state = opt.update(g1, state, model)
+        upd, state2 = opt.update(g2, state, model)
+        outs[base] = (upd, state2)
+    info = info_leaves(label_params(model, "adamh"))
+    k = next(j for j, i in enumerate(info) if i.role == "hb_adam" and "lm_head" in i.path)
+    e = next(j for j, i in enumerate(info) if i.role == "adam")
+    W = np.asarray(jax.tree.leaves(model)[k], np.float64)
+    G1, G2 = (np.asarray(jax.tree.leaves(x)[k], np.float64) for x in (g1, g2))
+    D1, D2 = 8.0 / 9.0, 8.0 / 10.0
+    m = (1 - D2) * D1 * G1 + D2 * G2
+    v = (1 - D2) * D1 * G1**2 + D2 * G2**2
+    A = min(1.0, (100.0 / 2.0) ** 0.75) / D2
+    Wn = W - 3e-4 * (G2 + A * m) / (np.sqrt(v) + 1e-8)
+    expect = Wn / np.linalg.norm(Wn) * np.linalg.norm(W) - W
+    got = lambda b, j: np.asarray(jax.tree.leaves(outs[b][0])[j])
+    np.testing.assert_allclose(got("adana_proj", k), expect, rtol=2e-4, atol=1e-8)
+    np.testing.assert_array_equal(got("adana_proj", e), got("adamh", e))
+    st = find_long_state(outs["adana_proj"][1])
+    for gm in jax.tree.leaves(st.gamma):
+        np.testing.assert_allclose(np.asarray(gm), 3e-4, rtol=1e-6)
+
+
 def test_measured_ratio_reads_quadrature():
     model = _tiny_model()
     cfg = AdamHDanaConfig(ratio_mode="measured", s=0.5, tokens_per_step=64.0, m_max=4, **COMMON)

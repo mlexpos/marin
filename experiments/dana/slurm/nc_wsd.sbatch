@@ -51,6 +51,9 @@ if [ "$ARM" = adamh ]; then
 else
   SCRIPT=experiments/dana/dana_train.py; ARMARGS="--arm $ARM --s ${S:?set S for long-momentum arms}"; T=$PFX-nc-$MODEL-$ARM-s$S-m$M-B$B
   if [ "${BASE:-adamh}" = adana ]; then ARMARGS="$ARMARGS --base adana"; T=$PFX-nc-$MODEL-${ARM}v-s$S-m$M-B$B; fi
+  # BASE=adana_proj: naive projected ADana-SLQ; the matrices' rate is a Euclidean gamma0 = G0 x LRMULT (adam_lr as above)
+  if [ "${BASE:-adamh}" = adana_proj ]; then LR=$(python3 -c "print(${G0:-3e-4} * $M)"); ARMARGS="$ARMARGS --base adana_proj"
+    T=$PFX-nc-$MODEL-${ARM}p-s$S-m$M-B$B; fi
 fi
 cd $CODE
 echo "job ${SLURM_JOB_ID:-} on $(hostname): $(git rev-parse --short HEAD) $T s1=$S1 KMAX=$KMAX lr=$LR adam_lr=$ALR eps=$EPS beta2=$B2 per_device=$PD"

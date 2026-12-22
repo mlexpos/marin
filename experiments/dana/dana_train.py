@@ -236,7 +236,7 @@ def main():
     p.add_argument("--s", type=float, default=0.125, help="measured arms: budget fraction s")
     p.add_argument("--tstar", type=float, default=1.0, help="hand arms: t* in steps")
     p.add_argument("--kappa", type=float, default=0.75)
-    p.add_argument("--base", choices=("adamh", "adana"), default="adamh",
+    p.add_argument("--base", choices=("adamh", "adana", "adana_proj"), default="adamh",
                    help="Adam-class long-term matrices: base direction; adana = g/(sqrt v + eps) with ADana's v")
     p.add_argument("--slq-batch", type=int, default=32, help="SLQ sequences, total over all devices")
     # class defaults as in the PyTorch study (q_study.sh): Adam arms m 128 in fp32; muon arms m 512 in TF32 with the

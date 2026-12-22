@@ -325,7 +325,7 @@ def long_momentum(spec: LongMomentumSpec, learning_rate, adam_lr) -> optax.Gradi
             return jax.tree.map(jnp.zeros_like, p)
 
         def adana_base(i):
-            return i.role == "hb_adam" and i.long and spec.base == "adana"
+            return i.role == "hb_adam" and i.long and spec.base in ("adana", "adana_proj")
 
         def mu0(i, p):
             ok = i.role in ("adam", "hb_adam", "hb_muon", "eu_msign", "eu_adamw") and not adana_base(i)
@@ -442,6 +442,16 @@ def long_momentum(spec: LongMomentumSpec, learning_rate, adam_lr) -> optax.Gradi
                 u = mh / (jnp.sqrt(nh + 0.0) + spec.epsilon)
                 upd = u * (-adam_lr)
                 return _like(p, upd), _like(mu, mua), _like(nu, nua), out_m, out_v, out_gam
+
+            if i.role == "hb_adam" and i.long and spec.base == "adana_proj":
+                # naive projected ADana-SLQ: W <- P(W - lr (g + A m)/(sqrt v + eps)), P = rescale to ||W||; lr is a global
+                # Euclidean rate (no per-matrix normalizer), so gamma = peak_lr on every measured matrix.
+                d = (ga.astype(jnp.float32) * inv + Al * mprime).astype(ga.dtype)
+                wn = _matrix_norm(pa)
+                new = pa - lr * d
+                upd = new / jnp.maximum(_matrix_norm(new), _NORM_FLOOR) * wn - pa
+                out_gam = jnp.full_like(gam, spec.peak_lr)
+                return _like(p, upd), mu, nu, out_m, out_v, out_gam
 
             if i.role == "hb_adam" and i.long and spec.base == "adana":
                 u = (ga.astype(jnp.float32) * inv).astype(ga.dtype)
@@ -602,7 +612,8 @@ class AdamHDanaConfig(_LongMomentumConfigBase):
     epsilon: float = 1e-8
     max_grad_norm: Optional[float] = 1.0
     adam_lr: float = 6e-4
-    base: str = "adamh"  # long-term matrices' base direction: "adamh" (r = 0 is AdamH) or "adana" (g/(sqrt v + eps))
+    base: str = "adamh"  # long-term matrices' base direction: "adamh" (r = 0 is AdamH), "adana" (g/(sqrt v + eps), averaged
+    # normalizer) or "adana_proj" (Euclidean ADana-SLQ step at a global rate, then projection to ||W||)
 
     def spec(self) -> LongMomentumSpec:
         return LongMomentumSpec(family="adamh", beta1=self.beta1, beta2=self.beta2, epsilon=self.epsilon,
