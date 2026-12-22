@@ -15,6 +15,7 @@ case $MODEL in
   d512) TIME=5:00:00;  KMAX=2; SS="0.25 0.5 1" ;;
   d768) TIME=14:00:00; KMAX=2; SS="0.25 0.5 1" ;;
   d896) TIME=16:00:00; KMAX=1; SS="0.25 0.5" ;;
+  d1024) TIME=40:00:00; KMAX=2; SS="0.25 0.5 1" ;;
   *) echo "unknown model $MODEL"; exit 1 ;;
 esac
 SS=${SS_OVERRIDE:-$SS}; MA=${MA:-0.25 0.5 1}   # adana-P s and lr-multiplier lists (overridable for grid extensions)
