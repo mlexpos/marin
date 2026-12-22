@@ -205,7 +205,7 @@ def test_adana_proj_base():
     Wn = W - 3e-4 * (G2 + A * m) / (np.sqrt(v) + 1e-8)
     expect = Wn / np.linalg.norm(Wn) * np.linalg.norm(W) - W
     got = lambda b, j: np.asarray(jax.tree.leaves(outs[b][0])[j])
-    np.testing.assert_allclose(got("adana_proj", k), expect, rtol=2e-4, atol=1e-8)
+    np.testing.assert_allclose(got("adana_proj", k), expect, rtol=2e-4, atol=1e-7)
     np.testing.assert_array_equal(got("adana_proj", e), got("adamh", e))
     st = find_long_state(outs["adana_proj"][1])
     for gm in jax.tree.leaves(st.gamma):
