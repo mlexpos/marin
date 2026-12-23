@@ -7,7 +7,7 @@
 #   C1024 centre d1024 (d512 + d768)    afterany G768 X768
 #   G1024 27 grid slots (B 32/64/128)   afterany C1024
 #   E1024 extend d1024; X1024 9 slots; R record fit
-#   ./q_nc_chain.sh       (env DRY=1, BEGIN=2026-12-23T02:00:00, ACCT, T768, T1024)
+#   ./q_nc_chain.sh       (env DRY=1, BEGIN=2026-12-23T02:00:00, DEP0=id:id (centre waits for these), ACCT, T768, T1024)
 set -euo pipefail
 cd "$(dirname "$0")"
 export DELPHI_ENV=${DELPHI_ENV:-$HOME/scratch/delphi/env.project.sh}
@@ -29,7 +29,7 @@ slots() {  # MODEL KIND N_PER_B TIME DEP BATCHES... -> colon-joined ids
     ids+=($(sb nc2-$mo-$kind-B$B-$i "$dep" $tim --account=$ACCT nc_slot.sbatch $mo $B $kind $i)); done; done
   local IFS=:; echo "${ids[*]}"
 }
-C768=$(sb nc2-centre-d768 "" 0:30:00 --begin=$BEGIN nc_chainjob.sbatch centre --target d768)
+C768=$(sb nc2-centre-d768 "${DEP0:-}" 0:30:00 --begin=$BEGIN nc_chainjob.sbatch centre --target d768)
 G768=$(slots d768 grid 9 $T768 $C768 32 64 96)
 E768=$(sb nc2-extend-d768 "$G768" 0:30:00 nc_chainjob.sbatch extend --target d768)
 X768=$(slots d768 ext 3 $T768 $E768 32 64 96)
